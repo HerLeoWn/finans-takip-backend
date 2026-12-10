@@ -1,11 +1,11 @@
 const { Pool } = require('pg');
 require('dotenv').config();
 
-const isInternalRailway = process.env.DATABASE_URL?.includes('railway.internal');
+const isInternal = process.env.DATABASE_URL?.includes('railway.internal');
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: isInternalRailway ? false : false,
+  ssl: isInternal ? false : { rejectUnauthorized: false },
   connectionTimeoutMillis: 10000,
   idleTimeoutMillis: 30000,
 });
