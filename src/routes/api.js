@@ -183,6 +183,67 @@ router.get('/dashboard', async (req, res) => {
       [userId]
     );
 
+    // Yatırım Portföyü Güncel Toplam Değerini Hesapla
+    const portfolioValRes = await pool.query(
+      `SELECT 
+        COALESCE(SUM(
+          net_units * COALESCE(current_price, avg_cost)
+        ), 0) AS portfolio_value
+      FROM (
+        SELECT 
+          ft.fund_code,
+          SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) as net_units,
+          CASE WHEN SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
+            THEN SUM(CASE WHEN ft.action_type = 'buy' THEN ft.total_amount ELSE -ft.total_amount END) /
+                 SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END)
+            ELSE 0 END as avg_cost,
+          ap.current_price
+        FROM fund_transactions ft
+        LEFT JOIN asset_prices ap ON ft.fund_code = ap.fund_code
+        WHERE ft.user_id = $1
+        GROUP BY ft.fund_code, ap.current_price
+        HAVING SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
+      ) sub`,
+      [userId]
+    );
+    const portfolioValue = parseFloat(portfolioValRes.rows[0]?.portfolio_value || 0);
+
+    // Çoklu Gelir Kaynaklarından Ay Sonu Tahmini Eline Geçecek Parayı Hesapla
+    const incomesRes = await pool.query(
+      'SELECT * FROM income_sources WHERE user_id = $1 ORDER BY id ASC',
+      [userId]
+    );
+    const userRes = await pool.query('SELECT weekly_income FROM users WHERE id = $1', [userId]);
+    const fallbackWeekly = parseFloat(userRes.rows[0]?.weekly_income || 10000);
+
+    let estimatedMonthEndCash = 0;
+    const incomeSources = incomesRes.rows;
+
+    if (incomeSources.length === 0) {
+      estimatedMonthEndCash = fallbackWeekly * 4;
+    } else {
+      const now = new Date();
+      const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+
+      for (const src of incomeSources) {
+        const amt = parseFloat(src.amount);
+        if (src.frequency === 'monthly') {
+          estimatedMonthEndCash += amt;
+        } else if (src.frequency === 'weekly') {
+          // Bu ay içinde seçilen haftanın gününün (0=Pazar..6=Cmt) kaç kez denk geldiğini say
+          let occurrences = 0;
+          for (let d = 1; d <= daysInMonth; d++) {
+            const dt = new Date(now.getFullYear(), now.getMonth(), d);
+            if (dt.getDay() === Number(src.pay_day)) occurrences++;
+          }
+          estimatedMonthEndCash += amt * (occurrences || 4);
+        } else if (src.frequency === 'daily') {
+          const workDays = Math.round((daysInMonth / 7) * (Number(src.days_per_week) || 5));
+          estimatedMonthEndCash += amt * workDays;
+        }
+      }
+    }
+
     const monthlyStatsRes = await pool.query(
       `SELECT 
         COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS month_income,
@@ -242,7 +303,7 @@ router.get('/dashboard', async (req, res) => {
 
     let habitBridgeTip = null;
     if (totalTxCount === 0) {
-      habitBridgeTip = 'Vexa kasan hazır. İlk gelirini veya günlük harcamanı ekleyerek nakit akışını ve birikim hedeflerini kontrol altına almaya başla.';
+      habitBridgeTip = 'Vexa kasan hazır. Sağ üstteki ayarlar ikonundan maaş türünü ve ödeme günlerini tanımlayabilir, ilk işlemini ekleyerek nakit akışını başlatabilirsin.';
     } else if (habitTxCnt > 0 && habitSavedThisWeek > 0) {
       if (topAssetRes.rows.length > 0 && parseFloat(topAssetRes.rows[0].ref_price) > 0) {
         const code = topAssetRes.rows[0].fund_code;
@@ -266,7 +327,10 @@ router.get('/dashboard', async (req, res) => {
         bank: parseFloat(balanceRes.rows[0].bank_balance),
         cash: parseFloat(balanceRes.rows[0].cash_balance),
         cardSpending: parseFloat(balanceRes.rows[0].card_spending),
+        portfolio: portfolioValue,
       },
+      estimatedMonthEndCash: Math.round(estimatedMonthEndCash),
+      incomeSourcesCount: incomeSources.length,
       monthIncome,
       monthExpense,
       monthlyBreakdown: monthlyBreakdownRes.rows.map((r) => ({
@@ -283,15 +347,17 @@ router.get('/dashboard', async (req, res) => {
   }
 });
 
-// Ayarlar
+// Ayarlar & Çoklu Gelir Kaynakları
 router.get('/settings', async (req, res) => {
   const userId = getUserId(req);
   try {
     const userRes = await pool.query('SELECT weekly_income FROM users WHERE id = $1', [userId]);
     const limitsRes = await pool.query('SELECT * FROM habit_limits WHERE user_id = $1 ORDER BY id ASC', [userId]);
+    const incomesRes = await pool.query('SELECT * FROM income_sources WHERE user_id = $1 ORDER BY id ASC', [userId]);
     res.json({
       weeklyIncome: parseFloat(userRes.rows[0]?.weekly_income || 10000),
       limits: limitsRes.rows,
+      incomeSources: incomesRes.rows,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -316,6 +382,45 @@ router.post('/settings', async (req, res) => {
         );
       }
     }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/income-sources', async (req, res) => {
+  const userId = getUserId(req);
+  const { title, frequency, amount, pay_day = 1, days_per_week = 5 } = req.body;
+  try {
+    const result = await pool.query(
+      `INSERT INTO income_sources (user_id, title, frequency, amount, pay_day, days_per_week)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [userId, title || 'Ana Gelir', frequency, parseFloat(amount), parseInt(pay_day, 10) || 1, parseInt(days_per_week, 10) || 5]
+    );
+
+    // Kullanıcının toplam haftalık eşdeğer gelirini güncelle (borç planlayıcı ile uyumlu çalışsın)
+    const allRes = await pool.query('SELECT * FROM income_sources WHERE user_id = $1', [userId]);
+    let weeklyEq = 0;
+    for (const s of allRes.rows) {
+      const a = parseFloat(s.amount);
+      if (s.frequency === 'weekly') weeklyEq += a;
+      else if (s.frequency === 'monthly') weeklyEq += a / 4;
+      else if (s.frequency === 'daily') weeklyEq += a * (s.days_per_week || 5);
+    }
+    if (weeklyEq > 0) {
+      await pool.query('UPDATE users SET weekly_income = $1 WHERE id = $2', [Math.round(weeklyEq), userId]);
+    }
+
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/income-sources/:id', async (req, res) => {
+  const userId = getUserId(req);
+  try {
+    await pool.query('DELETE FROM income_sources WHERE id = $1 AND user_id = $2', [req.params.id, userId]);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });

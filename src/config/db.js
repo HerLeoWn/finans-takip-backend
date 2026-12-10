@@ -102,6 +102,17 @@ const initDB = async () => {
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS income_sources (
+      id SERIAL PRIMARY KEY,
+      user_id INT REFERENCES users(id) ON DELETE CASCADE,
+      title VARCHAR(100) NOT NULL,
+      frequency VARCHAR(20) CHECK (frequency IN ('daily', 'weekly', 'monthly')) NOT NULL,
+      amount DECIMAL(12, 2) NOT NULL,
+      pay_day INT DEFAULT 1,
+      days_per_week INT DEFAULT 5,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS savings_goals (
       id SERIAL PRIMARY KEY,
       user_id INT REFERENCES users(id) ON DELETE CASCADE,
