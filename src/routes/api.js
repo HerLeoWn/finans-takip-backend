@@ -13,7 +13,7 @@ router.post('/push-token', async (req, res) => {
   }
 });
 
-// Dashboard + Aylık Grafik Verisi + Bütçe Sağlığı
+// Dashboard + Aylık Grafik + Bütçe Sağlığı + Alışkanlık Tasarruf Köprüsü
 router.get('/dashboard', async (req, res) => {
   try {
     const balanceRes = await pool.query(`
@@ -46,6 +46,44 @@ router.get('/dashboard', async (req, res) => {
       'SELECT * FROM transactions WHERE user_id = 1 ORDER BY transaction_date DESC LIMIT 25'
     );
 
+    // Haftalık alışkanlık bütçesi tasarruf hesaplayıcı
+    const limitsRes = await pool.query(
+      'SELECT COALESCE(SUM(weekly_max_amount), 0) as total_weekly_limit FROM habit_limits WHERE user_id = 1 AND weekly_max_amount IS NOT NULL'
+    );
+    const weeklyHabitSpentRes = await pool.query(`
+      SELECT COALESCE(SUM(t.amount), 0) as spent
+      FROM transactions t
+      JOIN habit_limits h ON LOWER(t.category) = LOWER(h.category)
+      WHERE t.user_id = 1 AND t.type = 'expense' AND h.weekly_max_amount IS NOT NULL
+        AND t.transaction_date >= CURRENT_DATE - INTERVAL '7 days'
+    `);
+    const totalWeeklyHabitLimit = parseFloat(limitsRes.rows[0].total_weekly_limit);
+    const weeklyHabitSpent = parseFloat(weeklyHabitSpentRes.rows[0].spent);
+    const habitSavedThisWeek = Math.max(0, Math.round(totalWeeklyHabitLimit - weeklyHabitSpent));
+
+    // Portföydeki en büyük varlığı öneri için çek
+    const topAssetRes = await pool.query(`
+      SELECT ft.fund_code, COALESCE(ap.current_price, MAX(ft.unit_price)) as ref_price
+      FROM fund_transactions ft
+      LEFT JOIN asset_prices ap ON ft.fund_code = ap.fund_code
+      WHERE ft.user_id = 1
+      GROUP BY ft.fund_code, ap.current_price
+      HAVING SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
+      LIMIT 1
+    `);
+
+    let habitBridgeTip = null;
+    if (habitSavedThisWeek > 0) {
+      if (topAssetRes.rows.length > 0 && parseFloat(topAssetRes.rows[0].ref_price) > 0) {
+        const code = topAssetRes.rows[0].fund_code;
+        const price = parseFloat(topAssetRes.rows[0].ref_price);
+        const estUnits = (habitSavedThisWeek / price).toFixed(2);
+        habitBridgeTip = `Son 7 günde alışkanlık limitlerinin ${habitSavedThisWeek.toLocaleString('tr-TR')} TL altında kaldın. Bu tasarruf portföyündeki ${code} varlığından yaklaşık ${estUnits} adet değerinde.`;
+      } else {
+        habitBridgeTip = `Son 7 günde alışkanlık bütçenden ${habitSavedThisWeek.toLocaleString('tr-TR')} TL tasarruf sağladın. Bu tutarı hedeflerine veya portföyüne yönlendirebilirsin.`;
+      }
+    }
+
     const smartPlan = await calculateSmartPlan(1);
     const monthIncome = parseFloat(monthlyStatsRes.rows[0].month_income);
     const monthExpense = parseFloat(monthlyStatsRes.rows[0].month_expense);
@@ -59,6 +97,7 @@ router.get('/dashboard', async (req, res) => {
         total: parseFloat(r.total),
         totalQty: parseInt(r.total_qty, 10),
       })),
+      habitBridgeTip,
       smartPlan,
       recentTransactions: recentTxRes.rows,
     });
@@ -204,7 +243,6 @@ router.patch('/debts/:id/pay', async (req, res) => {
     if (debtRes.rows.length === 0) return res.status(404).json({ error: 'Borç bulunamadı' });
     const debt = debtRes.rows[0];
 
-    // Eğer taksitli borçsa ve son taksit değilse bir sonraki taksite ilerlet
     if (debt.total_installments > 1 && debt.current_installment < debt.total_installments) {
       const result = await pool.query(
         `UPDATE recurring_debts 
@@ -225,7 +263,7 @@ router.patch('/debts/:id/pay', async (req, res) => {
   }
 });
 
-// Genel Yatırım Portföyü
+// Genel Yatırım Portföyü + Güncel Fiyat & Kâr/Zarar
 router.get('/funds', async (req, res) => {
   try {
     const txRes = await pool.query(
@@ -234,20 +272,55 @@ router.get('/funds', async (req, res) => {
 
     const summaryRes = await pool.query(`
       SELECT 
-        asset_type,
-        fund_code,
-        MAX(fund_name) as fund_name,
-        SUM(CASE WHEN action_type = 'buy' THEN units ELSE -units END) as net_units,
-        SUM(CASE WHEN action_type = 'buy' THEN total_amount ELSE -total_amount END) as net_invested
-      FROM fund_transactions
-      WHERE user_id = 1
-      GROUP BY asset_type, fund_code
-      HAVING SUM(CASE WHEN action_type = 'buy' THEN units ELSE -units END) > 0
+        ft.asset_type,
+        ft.fund_code,
+        MAX(ft.fund_name) as fund_name,
+        SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) as net_units,
+        SUM(CASE WHEN ft.action_type = 'buy' THEN ft.total_amount ELSE -ft.total_amount END) as net_invested,
+        ap.current_price
+      FROM fund_transactions ft
+      LEFT JOIN asset_prices ap ON ft.fund_code = ap.fund_code
+      WHERE ft.user_id = 1
+      GROUP BY ft.asset_type, ft.fund_code, ap.current_price
+      HAVING SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
       ORDER BY net_invested DESC
     `);
 
+    let totalCost = 0;
+    let totalCurrentValue = 0;
+
+    const portfolio = summaryRes.rows.map((row) => {
+      const units = parseFloat(row.net_units);
+      const cost = parseFloat(row.net_invested);
+      const avgCost = units > 0 ? cost / units : 0;
+      const currentPrice = row.current_price ? parseFloat(row.current_price) : avgCost;
+      const currentValue = units * currentPrice;
+      const pnl = currentValue - cost;
+      const pnlPercent = cost > 0 ? (pnl / cost) * 100 : 0;
+
+      totalCost += cost;
+      totalCurrentValue += currentValue;
+
+      return {
+        ...row,
+        net_units: units,
+        net_invested: cost,
+        avg_cost: avgCost,
+        current_price: currentPrice,
+        current_value: currentValue,
+        pnl,
+        pnl_percent: pnlPercent,
+      };
+    });
+
     res.json({
-      portfolio: summaryRes.rows,
+      summary: {
+        totalCost,
+        totalCurrentValue,
+        totalPnl: totalCurrentValue - totalCost,
+        totalPnlPercent: totalCost > 0 ? ((totalCurrentValue - totalCost) / totalCost) * 100 : 0,
+      },
+      portfolio,
       history: txRes.rows,
     });
   } catch (err) {
@@ -265,6 +338,66 @@ router.post('/funds', async (req, res) => {
       [asset_type, fund_code, fund_name, action_type, units, unit_price, total_amount, transaction_date]
     );
     res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/funds/price', async (req, res) => {
+  const { fund_code, current_price } = req.body;
+  try {
+    await pool.query(
+      `INSERT INTO asset_prices (fund_code, current_price, updated_at)
+       VALUES (UPPER($1), $2, CURRENT_TIMESTAMP)
+       ON CONFLICT (fund_code) DO UPDATE SET current_price = EXCLUDED.current_price, updated_at = CURRENT_TIMESTAMP`,
+      [fund_code, parseFloat(current_price)]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Görsel Hedef Kumbaraları
+router.get('/goals', async (req, res) => {
+  try {
+    const resGoals = await pool.query('SELECT * FROM savings_goals WHERE user_id = 1 ORDER BY id DESC');
+    res.json(resGoals.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/goals', async (req, res) => {
+  const { title, target_amount, current_amount = 0 } = req.body;
+  try {
+    const result = await pool.query(
+      'INSERT INTO savings_goals (user_id, title, target_amount, current_amount) VALUES (1, $1, $2, $3) RETURNING *',
+      [title, parseFloat(target_amount), parseFloat(current_amount)]
+    );
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.patch('/goals/:id/contribute', async (req, res) => {
+  const { add_amount } = req.body;
+  try {
+    const result = await pool.query(
+      'UPDATE savings_goals SET current_amount = GREATEST(0, current_amount + $1) WHERE id = $2 RETURNING *',
+      [parseFloat(add_amount), req.params.id]
+    );
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/goals/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM savings_goals WHERE id = $1 AND user_id = 1', [req.params.id]);
+    res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

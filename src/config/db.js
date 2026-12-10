@@ -64,6 +64,21 @@ const initDB = async () => {
 
     ALTER TABLE fund_transactions ADD COLUMN IF NOT EXISTS asset_type VARCHAR(30) DEFAULT 'Fon';
 
+    CREATE TABLE IF NOT EXISTS asset_prices (
+      fund_code VARCHAR(20) PRIMARY KEY,
+      current_price DECIMAL(12, 4) NOT NULL,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS savings_goals (
+      id SERIAL PRIMARY KEY,
+      user_id INT REFERENCES users(id) ON DELETE CASCADE,
+      title VARCHAR(100) NOT NULL,
+      target_amount DECIMAL(12, 2) NOT NULL,
+      current_amount DECIMAL(12, 2) DEFAULT 0.00,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS habit_limits (
       id SERIAL PRIMARY KEY,
       user_id INT REFERENCES users(id) ON DELETE CASCADE,
@@ -86,7 +101,7 @@ const initDB = async () => {
 
   try {
     await pool.query(queryText);
-    console.log('PostgreSQL tabloları ve taksit/kısmi ödeme şeması hazır.');
+    console.log('PostgreSQL tabloları, hedefler ve varlık fiyat şeması hazır.');
   } catch (err) {
     console.error('Veritabanı başlatma hatası:', err);
   }
