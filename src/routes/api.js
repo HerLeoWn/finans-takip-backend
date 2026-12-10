@@ -206,12 +206,18 @@ router.get('/dashboard', async (req, res) => {
       [userId]
     );
 
+    const totalTxCountRes = await pool.query(
+      'SELECT COUNT(*)::int as cnt FROM transactions WHERE user_id = $1',
+      [userId]
+    );
+    const totalTxCount = totalTxCountRes.rows[0].cnt;
+
     const limitsRes = await pool.query(
       'SELECT COALESCE(SUM(weekly_max_amount), 0) as total_weekly_limit FROM habit_limits WHERE user_id = $1 AND weekly_max_amount IS NOT NULL',
       [userId]
     );
     const weeklyHabitSpentRes = await pool.query(
-      `SELECT COALESCE(SUM(t.amount), 0) as spent
+      `SELECT COALESCE(SUM(t.amount), 0) as spent, COUNT(t.id)::int as habit_tx_cnt
       FROM transactions t
       JOIN habit_limits h ON LOWER(t.category) = LOWER(h.category) AND h.user_id = $1
       WHERE t.user_id = $1 AND t.type = 'expense' AND h.weekly_max_amount IS NOT NULL
@@ -220,6 +226,7 @@ router.get('/dashboard', async (req, res) => {
     );
     const totalWeeklyHabitLimit = parseFloat(limitsRes.rows[0].total_weekly_limit);
     const weeklyHabitSpent = parseFloat(weeklyHabitSpentRes.rows[0].spent);
+    const habitTxCnt = weeklyHabitSpentRes.rows[0].habit_tx_cnt;
     const habitSavedThisWeek = Math.max(0, Math.round(totalWeeklyHabitLimit - weeklyHabitSpent));
 
     const topAssetRes = await pool.query(
@@ -234,15 +241,19 @@ router.get('/dashboard', async (req, res) => {
     );
 
     let habitBridgeTip = null;
-    if (habitSavedThisWeek > 0) {
+    if (totalTxCount === 0) {
+      habitBridgeTip = 'Vexa kasan hazır. İlk gelirini veya günlük harcamanı ekleyerek nakit akışını ve birikim hedeflerini kontrol altına almaya başla.';
+    } else if (habitTxCnt > 0 && habitSavedThisWeek > 0) {
       if (topAssetRes.rows.length > 0 && parseFloat(topAssetRes.rows[0].ref_price) > 0) {
         const code = topAssetRes.rows[0].fund_code;
         const price = parseFloat(topAssetRes.rows[0].ref_price);
         const estUnits = (habitSavedThisWeek / price).toFixed(2);
-        habitBridgeTip = `Son 7 günde alışkanlık limitlerinin ${habitSavedThisWeek.toLocaleString('tr-TR')} TL altında kaldın. Bu tasarruf portföyündeki ${code} varlığından yaklaşık ${estUnits} adet değerinde.`;
+        habitBridgeTip = `Bu hafta alışkanlık limitlerinin ${habitSavedThisWeek.toLocaleString('tr-TR')} TL altında kalarak harika bir disiplin gösterdin. Bu fark ${code} varlığından yaklaşık ${estUnits} adet değerinde.`;
       } else {
-        habitBridgeTip = `Son 7 günde alışkanlık bütçenden ${habitSavedThisWeek.toLocaleString('tr-TR')} TL tasarruf sağladın. Bu tutarı hedeflerine veya portföyüne yönlendirebilirsin.`;
+        habitBridgeTip = `Bu hafta alışkanlık bütçenden ${habitSavedThisWeek.toLocaleString('tr-TR')} TL tasarruf sağladın. Birikim hedeflerine bir adım daha yaklaştın.`;
       }
+    } else {
+      habitBridgeTip = 'Düzenli kayıt tutmak finansal özgürlüğün ilk adımıdır. Harcamalarını girdikçe Vexa sana özel tasarruf fırsatları çıkaracak.';
     }
 
     const smartPlan = await calculateSmartPlan(userId);
@@ -513,6 +524,34 @@ router.post('/funds', async (req, res) => {
       [userId, asset_type, fund_code, fund_name, action_type, units, unit_price, total_amount, transaction_date]
     );
     res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+router.put('/funds/:id', async (req, res) => {
+  const userId = getUserId(req);
+  const { fund_code, asset_type = 'Fon', action_type = 'buy', units, unit_price } = req.body;
+  const total_amount = parseFloat(units) * parseFloat(unit_price);
+  try {
+    const result = await pool.query(
+      `UPDATE fund_transactions
+       SET fund_code = UPPER($1), asset_type = $2, action_type = $3, units = $4, unit_price = $5, total_amount = $6
+       WHERE id = $7 AND user_id = $8 RETURNING *`,
+      [fund_code, asset_type, action_type, parseFloat(units), parseFloat(unit_price), total_amount, req.params.id, userId]
+    );
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/funds/:id', async (req, res) => {
+  const userId = getUserId(req);
+  try {
+    await pool.query('DELETE FROM fund_transactions WHERE id = $1 AND user_id = $2', [req.params.id, userId]);
+    res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
