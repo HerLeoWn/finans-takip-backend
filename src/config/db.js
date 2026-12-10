@@ -36,11 +36,18 @@ const initDB = async () => {
       user_id INT REFERENCES users(id) ON DELETE CASCADE,
       title VARCHAR(100) NOT NULL,
       amount DECIMAL(10, 2) NOT NULL,
+      paid_amount DECIMAL(10, 2) DEFAULT 0.00,
       due_day INT NOT NULL,
+      total_installments INT DEFAULT 1,
+      current_installment INT DEFAULT 1,
       is_paid BOOLEAN DEFAULT FALSE,
       last_paid_date DATE,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+
+    ALTER TABLE recurring_debts ADD COLUMN IF NOT EXISTS paid_amount DECIMAL(10, 2) DEFAULT 0.00;
+    ALTER TABLE recurring_debts ADD COLUMN IF NOT EXISTS total_installments INT DEFAULT 1;
+    ALTER TABLE recurring_debts ADD COLUMN IF NOT EXISTS current_installment INT DEFAULT 1;
 
     CREATE TABLE IF NOT EXISTS fund_transactions (
       id SERIAL PRIMARY KEY,
@@ -79,7 +86,7 @@ const initDB = async () => {
 
   try {
     await pool.query(queryText);
-    console.log('PostgreSQL tabloları ve varlık şeması hazır.');
+    console.log('PostgreSQL tabloları ve taksit/kısmi ödeme şeması hazır.');
   } catch (err) {
     console.error('Veritabanı başlatma hatası:', err);
   }

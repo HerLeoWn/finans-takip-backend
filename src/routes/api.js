@@ -43,7 +43,7 @@ router.get('/dashboard', async (req, res) => {
     `);
 
     const recentTxRes = await pool.query(
-      'SELECT * FROM transactions WHERE user_id = 1 ORDER BY transaction_date DESC LIMIT 10'
+      'SELECT * FROM transactions WHERE user_id = 1 ORDER BY transaction_date DESC LIMIT 25'
     );
 
     const smartPlan = await calculateSmartPlan(1);
@@ -104,7 +104,7 @@ router.post('/settings', async (req, res) => {
   }
 });
 
-// Günlük Gelir / Gider Ekleme
+// Günlük Gelir / Gider Ekleme, Güncelleme ve Silme
 router.post('/transactions', async (req, res) => {
   const { type, category, amount, quantity = 1, note = '' } = req.body;
   try {
@@ -128,7 +128,31 @@ router.post('/transactions', async (req, res) => {
   }
 });
 
-// Tekrarlayan Borçlar
+router.put('/transactions/:id', async (req, res) => {
+  const { category, amount, quantity = 1, note = '' } = req.body;
+  try {
+    const result = await pool.query(
+      `UPDATE transactions 
+       SET category = $1, amount = $2, quantity = $3, note = $4 
+       WHERE id = $5 AND user_id = 1 RETURNING *`,
+      [category, amount, quantity, note, req.params.id]
+    );
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/transactions/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM transactions WHERE id = $1 AND user_id = 1', [req.params.id]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Tekrarlayan ve Taksitli Borçlar + Kısmi Ödeme
 router.get('/debts', async (req, res) => {
   try {
     const smartPlan = await calculateSmartPlan(1);
@@ -139,11 +163,34 @@ router.get('/debts', async (req, res) => {
 });
 
 router.post('/debts', async (req, res) => {
-  const { title, amount, due_day } = req.body;
+  const { title, amount, due_day, total_installments = 1, current_installment = 1 } = req.body;
   try {
     const result = await pool.query(
-      'INSERT INTO recurring_debts (user_id, title, amount, due_day) VALUES (1, $1, $2, $3) RETURNING *',
-      [title, amount, due_day]
+      `INSERT INTO recurring_debts (user_id, title, amount, paid_amount, due_day, total_installments, current_installment) 
+       VALUES (1, $1, $2, 0, $3, $4, $5) RETURNING *`,
+      [title, amount, due_day, total_installments, current_installment]
+    );
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.patch('/debts/:id/partial-pay', async (req, res) => {
+  const { pay_amount } = req.body;
+  try {
+    const debtRes = await pool.query('SELECT * FROM recurring_debts WHERE id = $1', [req.params.id]);
+    if (debtRes.rows.length === 0) return res.status(404).json({ error: 'Borç bulunamadı' });
+
+    const debt = debtRes.rows[0];
+    const newPaid = parseFloat(debt.paid_amount || 0) + parseFloat(pay_amount);
+    const isFullyPaid = newPaid >= parseFloat(debt.amount);
+
+    const result = await pool.query(
+      `UPDATE recurring_debts 
+       SET paid_amount = $1, is_paid = $2, last_paid_date = CURRENT_DATE 
+       WHERE id = $3 RETURNING *`,
+      [newPaid, isFullyPaid, req.params.id]
     );
     res.json(result.rows[0]);
   } catch (err) {
@@ -153,8 +200,23 @@ router.post('/debts', async (req, res) => {
 
 router.patch('/debts/:id/pay', async (req, res) => {
   try {
+    const debtRes = await pool.query('SELECT * FROM recurring_debts WHERE id = $1', [req.params.id]);
+    if (debtRes.rows.length === 0) return res.status(404).json({ error: 'Borç bulunamadı' });
+    const debt = debtRes.rows[0];
+
+    // Eğer taksitli borçsa ve son taksit değilse bir sonraki taksite ilerlet
+    if (debt.total_installments > 1 && debt.current_installment < debt.total_installments) {
+      const result = await pool.query(
+        `UPDATE recurring_debts 
+         SET current_installment = current_installment + 1, paid_amount = 0, last_paid_date = CURRENT_DATE 
+         WHERE id = $1 RETURNING *`,
+        [req.params.id]
+      );
+      return res.json(result.rows[0]);
+    }
+
     const result = await pool.query(
-      'UPDATE recurring_debts SET is_paid = TRUE, last_paid_date = CURRENT_DATE WHERE id = $1 RETURNING *',
+      'UPDATE recurring_debts SET paid_amount = amount, is_paid = TRUE, last_paid_date = CURRENT_DATE WHERE id = $1 RETURNING *',
       [req.params.id]
     );
     res.json(result.rows[0]);
@@ -163,7 +225,7 @@ router.patch('/debts/:id/pay', async (req, res) => {
   }
 });
 
-// Genel Yatırım Portföyü (Fon, Hisse, Altın, Döviz, Eurobond, VİOP, Kripto)
+// Genel Yatırım Portföyü
 router.get('/funds', async (req, res) => {
   try {
     const txRes = await pool.query(
@@ -220,7 +282,6 @@ router.get('/reports/summary', async (req, res) => {
     const isSunday = today.getDay() === 0;
     const isMonthEnd = today.getDate() === lastDayOfMonth;
 
-    // O ayın tüm Pazar günlerini hesapla (1. Pazar, 2. Pazar, 3. Pazar...)
     const sundays = [];
     let sundayCount = 0;
     for (let d = 1; d <= lastDayOfMonth; d++) {

@@ -28,14 +28,17 @@ const calculateSmartPlan = async (userId = 1) => {
     const daysLeft = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
     const paydaysLeft = Math.max(1, Math.ceil(daysLeft / 7));
 
-    const amount = parseFloat(debt.amount);
-    const weeklyAllocation = amount / paydaysLeft;
+    const totalAmt = parseFloat(debt.amount);
+    const paidAmt = parseFloat(debt.paid_amount || 0);
+    const remainingAmt = Math.max(0, totalAmt - paidAmt);
+    const weeklyAllocation = remainingAmt / paydaysLeft;
 
-    totalUpcomingDebt += amount;
+    totalUpcomingDebt += remainingAmt;
     recommendedWeeklySave += weeklyAllocation;
 
     return {
       ...debt,
+      remainingAmount: remainingAmt,
       daysLeft,
       paydaysLeft,
       weeklyAllocation: Math.round(weeklyAllocation),
@@ -48,8 +51,8 @@ const calculateSmartPlan = async (userId = 1) => {
 
   const nextDebt = upcomingList.sort((a, b) => a.daysLeft - b.daysLeft)[0] || null;
   const widgetMessage = nextDebt
-    ? `${nextDebt.title} için ${nextDebt.formattedDate} tarihinde ${nextDebt.amount} TL ödemen bulunuyor. Bu hafta kenara ${recommendedWeeklySave} TL ayırırsan kalan ${safeToSpendWeekly} TL bütçeni rahatça yönetebilirsin.`
-    : `Yaklaşan ödenmemiş borç kaydın bulunmuyor. Bu hafta ${weeklyIncome} TL bütçenin tamamı senin kontrolünde.`;
+    ? `${nextDebt.title} için ${nextDebt.formattedDate} tarihinde kalan ${nextDebt.remainingAmount.toLocaleString('tr-TR')} TL ödemen var. Bu hafta kenara ${recommendedWeeklySave.toLocaleString('tr-TR')} TL ayırırsan kalan ${safeToSpendWeekly.toLocaleString('tr-TR')} TL bütçeni rahatça yönetebilirsin.`
+    : `Yaklaşan ödenmemiş borç kaydın bulunmuyor. Bu hafta ${weeklyIncome.toLocaleString('tr-TR')} TL bütçenin tamamı senin kontrolünde.`;
 
   return {
     weeklyIncome,
