@@ -18,8 +18,14 @@ router.get('/dashboard', async (req, res) => {
   try {
     const balanceRes = await pool.query(`
       SELECT 
-        COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS current_balance
+        COALESCE(SUM(CASE WHEN type = 'income' AND COALESCE(account_type, 'Banka') != 'Kredi Kartı' THEN amount ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN type = 'expense' AND COALESCE(account_type, 'Banka') != 'Kredi Kartı' THEN amount ELSE 0 END), 0) AS current_balance,
+        COALESCE(SUM(CASE WHEN type = 'income' AND COALESCE(account_type, 'Banka') = 'Banka' THEN amount ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN type = 'expense' AND COALESCE(account_type, 'Banka') = 'Banka' THEN amount ELSE 0 END), 0) AS bank_balance,
+        COALESCE(SUM(CASE WHEN type = 'income' AND account_type = 'Nakit' THEN amount ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN type = 'expense' AND account_type = 'Nakit' THEN amount ELSE 0 END), 0) AS cash_balance,
+        COALESCE(SUM(CASE WHEN type = 'expense' AND account_type = 'Kredi Kartı' THEN amount ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN type = 'income' AND account_type = 'Kredi Kartı' THEN amount ELSE 0 END), 0) AS card_spending
       FROM transactions WHERE user_id = 1
     `);
 
@@ -90,6 +96,11 @@ router.get('/dashboard', async (req, res) => {
 
     res.json({
       currentBalance: parseFloat(balanceRes.rows[0].current_balance),
+      wallets: {
+        bank: parseFloat(balanceRes.rows[0].bank_balance),
+        cash: parseFloat(balanceRes.rows[0].cash_balance),
+        cardSpending: parseFloat(balanceRes.rows[0].card_spending),
+      },
       monthIncome,
       monthExpense,
       monthlyBreakdown: monthlyBreakdownRes.rows.map((r) => ({
@@ -145,12 +156,12 @@ router.post('/settings', async (req, res) => {
 
 // Günlük Gelir / Gider Ekleme, Güncelleme ve Silme
 router.post('/transactions', async (req, res) => {
-  const { type, category, amount, quantity = 1, note = '' } = req.body;
+  const { type, account_type = 'Banka', category, amount, quantity = 1, note = '' } = req.body;
   try {
     const insertRes = await pool.query(
-      `INSERT INTO transactions (user_id, type, category, amount, quantity, note)
-       VALUES (1, $1, $2, $3, $4, $5) RETURNING *`,
-      [type, category, amount, quantity, note]
+      `INSERT INTO transactions (user_id, type, account_type, category, amount, quantity, note)
+       VALUES (1, $1, $2, $3, $4, $5, $6) RETURNING *`,
+      [type, account_type, category, amount, quantity, note]
     );
 
     let habitAlert = null;

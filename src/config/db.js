@@ -24,12 +24,15 @@ const initDB = async () => {
       id SERIAL PRIMARY KEY,
       user_id INT REFERENCES users(id) ON DELETE CASCADE,
       type VARCHAR(10) CHECK (type IN ('income', 'expense')),
+      account_type VARCHAR(20) DEFAULT 'Banka',
       category VARCHAR(50) NOT NULL,
       amount DECIMAL(10, 2) NOT NULL,
       quantity INT DEFAULT 1,
       note TEXT,
       transaction_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+
+    ALTER TABLE transactions ADD COLUMN IF NOT EXISTS account_type VARCHAR(20) DEFAULT 'Banka';
 
     CREATE TABLE IF NOT EXISTS recurring_debts (
       id SERIAL PRIMARY KEY,
@@ -101,7 +104,7 @@ const initDB = async () => {
 
   try {
     await pool.query(queryText);
-    console.log('PostgreSQL tabloları, hedefler ve varlık fiyat şeması hazır.');
+    console.log('PostgreSQL tabloları ve çoklu cüzdan şeması hazır.');
   } catch (err) {
     console.error('Veritabanı başlatma hatası:', err);
   }
