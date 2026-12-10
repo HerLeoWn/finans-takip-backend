@@ -1,0 +1,88 @@
+const { Pool } = require('pg');
+require('dotenv').config();
+
+const isInternalRailway = process.env.DATABASE_URL?.includes('railway.internal');
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: isInternalRailway ? false : false,
+  connectionTimeoutMillis: 10000,
+  idleTimeoutMillis: 30000,
+});
+
+const initDB = async () => {
+  const queryText = `
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      weekly_income DECIMAL(10, 2) DEFAULT 10000.00,
+      payday_of_week INT DEFAULT 6,
+      push_token TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS transactions (
+      id SERIAL PRIMARY KEY,
+      user_id INT REFERENCES users(id) ON DELETE CASCADE,
+      type VARCHAR(10) CHECK (type IN ('income', 'expense')),
+      category VARCHAR(50) NOT NULL,
+      amount DECIMAL(10, 2) NOT NULL,
+      quantity INT DEFAULT 1,
+      note TEXT,
+      transaction_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS recurring_debts (
+      id SERIAL PRIMARY KEY,
+      user_id INT REFERENCES users(id) ON DELETE CASCADE,
+      title VARCHAR(100) NOT NULL,
+      amount DECIMAL(10, 2) NOT NULL,
+      due_day INT NOT NULL,
+      is_paid BOOLEAN DEFAULT FALSE,
+      last_paid_date DATE,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS fund_transactions (
+      id SERIAL PRIMARY KEY,
+      user_id INT REFERENCES users(id) ON DELETE CASCADE,
+      asset_type VARCHAR(30) DEFAULT 'Fon',
+      fund_code VARCHAR(20) NOT NULL,
+      fund_name VARCHAR(100),
+      action_type VARCHAR(10) CHECK (action_type IN ('buy', 'sell')),
+      units DECIMAL(14, 4) NOT NULL,
+      unit_price DECIMAL(12, 4) NOT NULL,
+      total_amount DECIMAL(12, 2) NOT NULL,
+      transaction_date DATE NOT NULL
+    );
+
+    ALTER TABLE fund_transactions ADD COLUMN IF NOT EXISTS asset_type VARCHAR(30) DEFAULT 'Fon';
+
+    CREATE TABLE IF NOT EXISTS habit_limits (
+      id SERIAL PRIMARY KEY,
+      user_id INT REFERENCES users(id) ON DELETE CASCADE,
+      category VARCHAR(50) NOT NULL UNIQUE,
+      daily_max_quantity INT,
+      weekly_max_amount DECIMAL(10, 2)
+    );
+
+    INSERT INTO users (id, weekly_income, payday_of_week)
+    VALUES (1, 10000.00, 6)
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO habit_limits (user_id, category, daily_max_quantity, weekly_max_amount)
+    VALUES 
+      (1, 'Sigara', 1, NULL),
+      (1, 'Yemek', NULL, 2500.00),
+      (1, 'Ivır Zıvır', NULL, 1000.00)
+    ON CONFLICT (category) DO NOTHING;
+  `;
+
+  try {
+    await pool.query(queryText);
+    console.log('PostgreSQL tabloları ve varlık şeması hazır.');
+  } catch (err) {
+    console.error('Veritabanı başlatma hatası:', err);
+  }
+};
+
+module.exports = { pool, initDB };
