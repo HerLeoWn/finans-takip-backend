@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { pool } = require('../config/db');
 const { calculateSmartPlan, checkHabitAndAlert } = require('../services/financeEngine');
+const { syncPortfolioMarketData, fetchPortfolioNews } = require('../services/marketEngine');
 
 router.post('/push-token', async (req, res) => {
   const { pushToken } = req.body;
@@ -288,11 +289,11 @@ router.get('/funds', async (req, res) => {
         MAX(ft.fund_name) as fund_name,
         SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) as net_units,
         SUM(CASE WHEN ft.action_type = 'buy' THEN ft.total_amount ELSE -ft.total_amount END) as net_invested,
-        ap.current_price
+        ap.current_price, ap.daily_change_pct, ap.weekly_change_pct, ap.monthly_change_pct, ap.updated_at
       FROM fund_transactions ft
       LEFT JOIN asset_prices ap ON ft.fund_code = ap.fund_code
       WHERE ft.user_id = 1
-      GROUP BY ft.asset_type, ft.fund_code, ap.current_price
+      GROUP BY ft.asset_type, ft.fund_code, ap.current_price, ap.daily_change_pct, ap.weekly_change_pct, ap.monthly_change_pct, ap.updated_at
       HAVING SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
       ORDER BY net_invested DESC
     `);
@@ -321,6 +322,10 @@ router.get('/funds', async (req, res) => {
         current_value: currentValue,
         pnl,
         pnl_percent: pnlPercent,
+        daily_change_pct: parseFloat(row.daily_change_pct || 0),
+        weekly_change_pct: parseFloat(row.weekly_change_pct || 0),
+        monthly_change_pct: parseFloat(row.monthly_change_pct || 0),
+        updated_at: row.updated_at,
       };
     });
 
@@ -349,6 +354,33 @@ router.post('/funds', async (req, res) => {
       [asset_type, fund_code, fund_name, action_type, units, unit_price, total_amount, transaction_date]
     );
     res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+// Canlı Piyasa Verilerini Çek ve Senkronize Et
+router.post('/funds/sync', async (req, res) => {
+  try {
+    const updated = await syncPortfolioMarketData(1);
+    res.json({ success: true, updatedCount: updated.length, updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Portföy Özel Haberler ve Ciddi Düşüş/Yükseliş Uyarıları
+router.get('/funds/news', async (req, res) => {
+  try {
+    const alertsRes = await pool.query(
+      'SELECT * FROM portfolio_alerts WHERE user_id = 1 ORDER BY created_at DESC LIMIT 20'
+    );
+    const news = await fetchPortfolioNews(1);
+    res.json({
+      alerts: alertsRes.rows,
+      news,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

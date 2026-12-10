@@ -70,7 +70,28 @@ const initDB = async () => {
     CREATE TABLE IF NOT EXISTS asset_prices (
       fund_code VARCHAR(20) PRIMARY KEY,
       current_price DECIMAL(12, 4) NOT NULL,
+      daily_change_pct DECIMAL(8, 2) DEFAULT 0.00,
+      weekly_change_pct DECIMAL(8, 2) DEFAULT 0.00,
+      monthly_change_pct DECIMAL(8, 2) DEFAULT 0.00,
+      last_alert_date DATE,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    ALTER TABLE asset_prices ADD COLUMN IF NOT EXISTS daily_change_pct DECIMAL(8, 2) DEFAULT 0.00;
+    ALTER TABLE asset_prices ADD COLUMN IF NOT EXISTS weekly_change_pct DECIMAL(8, 2) DEFAULT 0.00;
+    ALTER TABLE asset_prices ADD COLUMN IF NOT EXISTS monthly_change_pct DECIMAL(8, 2) DEFAULT 0.00;
+    ALTER TABLE asset_prices ADD COLUMN IF NOT EXISTS last_alert_date DATE;
+
+    CREATE TABLE IF NOT EXISTS portfolio_alerts (
+      id SERIAL PRIMARY KEY,
+      user_id INT DEFAULT 1,
+      fund_code VARCHAR(20) NOT NULL,
+      asset_type VARCHAR(30) DEFAULT 'Fon',
+      period_label VARCHAR(20) NOT NULL,
+      change_pct DECIMAL(8, 2) NOT NULL,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS savings_goals (
@@ -104,7 +125,7 @@ const initDB = async () => {
 
   try {
     await pool.query(queryText);
-    console.log('PostgreSQL tabloları ve çoklu cüzdan şeması hazır.');
+    console.log('PostgreSQL tabloları, canlı fiyat ve haber şeması hazır.');
   } catch (err) {
     console.error('Veritabanı başlatma hatası:', err);
   }
