@@ -557,6 +557,34 @@ router.delete('/funds/:id', async (req, res) => {
   }
 });
 
+
+router.put('/funds/:id', async (req, res) => {
+  const userId = getUserId(req);
+  const { fund_code, asset_type = 'Fon', action_type = 'buy', units, unit_price } = req.body;
+  const total_amount = parseFloat(units) * parseFloat(unit_price);
+  try {
+    const result = await pool.query(
+      `UPDATE fund_transactions
+       SET fund_code = UPPER($1), asset_type = $2, action_type = $3, units = $4, unit_price = $5, total_amount = $6
+       WHERE id = $7 AND user_id = $8 RETURNING *`,
+      [fund_code, asset_type, action_type, parseFloat(units), parseFloat(unit_price), total_amount, req.params.id, userId]
+    );
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/funds/:id', async (req, res) => {
+  const userId = getUserId(req);
+  try {
+    await pool.query('DELETE FROM fund_transactions WHERE id = $1 AND user_id = $2', [req.params.id, userId]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.post('/funds/sync', async (req, res) => {
   const userId = getUserId(req);
   try {
