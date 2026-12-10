@@ -14,11 +14,18 @@ const initDB = async () => {
   const queryText = `
     CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
+      name VARCHAR(100) DEFAULT 'Kullanıcı',
+      email VARCHAR(150) UNIQUE,
+      password_hash TEXT,
       weekly_income DECIMAL(10, 2) DEFAULT 10000.00,
       payday_of_week INT DEFAULT 6,
       push_token TEXT,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS name VARCHAR(100) DEFAULT 'Kullanıcı';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(150) UNIQUE;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
 
     CREATE TABLE IF NOT EXISTS transactions (
       id SERIAL PRIMARY KEY,
@@ -106,26 +113,20 @@ const initDB = async () => {
     CREATE TABLE IF NOT EXISTS habit_limits (
       id SERIAL PRIMARY KEY,
       user_id INT REFERENCES users(id) ON DELETE CASCADE,
-      category VARCHAR(50) NOT NULL UNIQUE,
+      category VARCHAR(50) NOT NULL,
       daily_max_quantity INT,
-      weekly_max_amount DECIMAL(10, 2)
+      weekly_max_amount DECIMAL(10, 2),
+      UNIQUE(user_id, category)
     );
 
-    INSERT INTO users (id, weekly_income, payday_of_week)
-    VALUES (1, 10000.00, 6)
+    INSERT INTO users (id, name, email, weekly_income, payday_of_week)
+    VALUES (1, 'Mesut', 'mesut@vexa.app', 10000.00, 6)
     ON CONFLICT (id) DO NOTHING;
-
-    INSERT INTO habit_limits (user_id, category, daily_max_quantity, weekly_max_amount)
-    VALUES 
-      (1, 'Sigara', 1, NULL),
-      (1, 'Yemek', NULL, 2500.00),
-      (1, 'Ivır Zıvır', NULL, 1000.00)
-    ON CONFLICT (category) DO NOTHING;
   `;
 
   try {
     await pool.query(queryText);
-    console.log('PostgreSQL tabloları, canlı fiyat ve haber şeması hazır.');
+    console.log('PostgreSQL çok kullanıcılı Vexa şeması hazır.');
   } catch (err) {
     console.error('Veritabanı başlatma hatası:', err);
   }
