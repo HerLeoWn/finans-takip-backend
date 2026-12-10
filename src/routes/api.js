@@ -15,26 +15,43 @@ const getUserId = (req) => {
 
 // KAYIT OL (Register)
 router.post('/auth/register', async (req, res) => {
-  const { name, email, password, weekly_income = 10000 } = req.body;
-  if (!name || !email || !password) {
-    return res.status(400).json({ error: 'İsim, e-posta ve şifre zorunludur.' });
+  const { name, username, email, password, terms_accepted, kvkk_accepted } = req.body;
+  if (!name || !username || !email || !password) {
+    return res.status(400).json({ error: 'Ad soyad, kullanıcı adı, e-posta ve şifre zorunludur.' });
+  }
+  if (!terms_accepted || !kvkk_accepted) {
+    return res.status(400).json({ error: 'Devam etmek için Kullanıcı Sözleşmesi ve KVKK onaylarını işaretlemelisiniz.' });
+  }
+
+  // Şifre kuralı: En az 8 karakter, 1 büyük, 1 küçük, 1 sembol
+  const strongPw = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{8,}$/;
+  if (!strongPw.test(password)) {
+    return res.status(400).json({ error: 'Şifreniz en az 8 karakter, 1 büyük harf, 1 küçük harf ve 1 sembol içermelidir.' });
   }
 
   try {
     const cleanEmail = email.trim().toLowerCase();
-    const existing = await pool.query('SELECT id FROM users WHERE email = $1', [cleanEmail]);
+    const cleanUsername = username.trim().toLowerCase().replace(/\s+/g, '');
+
+    const existing = await pool.query(
+      'SELECT id, email, username FROM users WHERE email = $1 OR username = $2',
+      [cleanEmail, cleanUsername]
+    );
     if (existing.rows.length > 0) {
+      const hit = existing.rows[0];
+      if (hit.username === cleanUsername) {
+        return res.status(409).json({ error: 'Bu kullanıcı adı zaten alınmış. Farklı bir kullanıcı adı deneyin.' });
+      }
       return res.status(409).json({ error: 'Bu e-posta adresi zaten kayıtlı.' });
     }
 
     const userRes = await pool.query(
-      `INSERT INTO users (name, email, password_hash, weekly_income, payday_of_week)
-       VALUES ($1, $2, $3, $4, 6) RETURNING id, name, email, weekly_income`,
-      [name.trim(), cleanEmail, hashPassword(password), parseFloat(weekly_income) || 10000]
+      `INSERT INTO users (name, username, email, password_hash, weekly_income, payday_of_week)
+       VALUES ($1, $2, $3, $4, 10000.00, 6) RETURNING id, name, username, email, weekly_income`,
+      [name.trim(), cleanUsername, cleanEmail, hashPassword(password)]
     );
     const user = userRes.rows[0];
 
-    // Yeni kullanıcıya varsayılan alışkanlık limitlerini tanımla
     await pool.query(
       `INSERT INTO habit_limits (user_id, category, daily_max_quantity, weekly_max_amount)
        VALUES ($1, 'Sigara', 1, NULL), ($1, 'Yemek', NULL, 2500.00), ($1, 'Ivır Zıvır', NULL, 1000.00)`,
@@ -47,22 +64,22 @@ router.post('/auth/register', async (req, res) => {
   }
 });
 
-// GİRİŞ YAP (Login)
+// GİRİŞ YAP (Kullanıcı Adı + Şifre ile)
 router.post('/auth/login', async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) {
-    return res.status(400).json({ error: 'E-posta ve şifre gerekli.' });
+  const { username, password } = req.body;
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Kullanıcı adı ve şifre gerekli.' });
   }
 
   try {
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanInput = username.trim().toLowerCase();
     const userRes = await pool.query(
-      'SELECT id, name, email, password_hash, weekly_income FROM users WHERE email = $1',
-      [cleanEmail]
+      'SELECT id, name, username, email, password_hash, weekly_income FROM users WHERE LOWER(username) = $1 OR LOWER(email) = $1',
+      [cleanInput]
     );
 
     if (userRes.rows.length === 0) {
-      return res.status(401).json({ error: 'Kullanıcı bulunamadı. Lütfen önce kayıt olun.' });
+      return res.status(401).json({ error: 'Kullanıcı adı bulunamadı. Lütfen kontrol edin veya kayıt olun.' });
     }
 
     const user = userRes.rows[0];
@@ -71,9 +88,67 @@ router.post('/auth/login', async (req, res) => {
     }
 
     res.json({
-      user: { id: user.id, name: user.name, email: user.email, weekly_income: user.weekly_income },
+      user: {
+        id: user.id,
+        name: user.name,
+        username: user.username,
+        email: user.email,
+        weekly_income: user.weekly_income,
+      },
       isNewUser: false,
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// KULLANICI ADIMI UNUTTUM
+router.post('/auth/forgot-username', async (req, res) => {
+  const { email } = req.body;
+  if (!email) return res.status(400).json({ error: 'Kayıtlı e-posta adresinizi girin.' });
+
+  try {
+    const userRes = await pool.query('SELECT username, name FROM users WHERE LOWER(email) = $1', [
+      email.trim().toLowerCase(),
+    ]);
+    if (userRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Bu e-posta adresiyle eşleşen hesap bulunamadı.' });
+    }
+    res.json({
+      username: userRes.rows[0].username,
+      message: `Merhaba ${userRes.rows[0].name}, kayıtlı kullanıcı adın: ${userRes.rows[0].username}`,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ŞİFREMİ UNUTTUM / YENİ ŞİFRE BELİRLE
+router.post('/auth/reset-password', async (req, res) => {
+  const { email, username, new_password } = req.body;
+  if (!email || !username || !new_password) {
+    return res.status(400).json({ error: 'E-posta, kullanıcı adı ve yeni şifre alanlarını doldurun.' });
+  }
+
+  const strongPw = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{8,}$/;
+  if (!strongPw.test(new_password)) {
+    return res.status(400).json({ error: 'Yeni şifreniz en az 8 karakter, 1 büyük harf, 1 küçük harf ve 1 sembol içermelidir.' });
+  }
+
+  try {
+    const userRes = await pool.query(
+      'SELECT id FROM users WHERE LOWER(email) = $1 AND LOWER(username) = $2',
+      [email.trim().toLowerCase(), username.trim().toLowerCase()]
+    );
+    if (userRes.rows.length === 0) {
+      return res.status(404).json({ error: 'E-posta ve kullanıcı adı eşleşmedi.' });
+    }
+
+    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [
+      hashPassword(new_password),
+      userRes.rows[0].id,
+    ]);
+    res.json({ success: true, message: 'Şifren başarıyla güncellendi. Yeni şifrenle giriş yapabilirsin.' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
