@@ -688,8 +688,15 @@ router.get('/funds', async (req, res) => {
       totalCost += cost;
       totalCurrentValue += currentValue;
 
+      const firstBuyDate = row.first_buy_date ? new Date(row.first_buy_date) : new Date();
+      const daysHeld = Math.max(0, Math.floor((Date.now() - firstBuyDate.getTime()) / (1000 * 60 * 60 * 24)));
+      const firstBuyFormatted = firstBuyDate.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric' });
+
       return {
         ...row,
+        first_buy_date: row.first_buy_date,
+        first_buy_formatted: firstBuyFormatted,
+        days_held: daysHeld,
         net_units: units,
         net_invested: cost,
         avg_cost: avgCost,
