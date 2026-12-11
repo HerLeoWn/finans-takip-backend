@@ -674,10 +674,10 @@ router.get('/funds', async (req, res) => {
       const cost = parseFloat(row.net_invested);
       const avgCost = units > 0 ? cost / units : 0;
 
-      // Eğer ap.current_price alış maliyetinden 2.5 kat fazlaysa hayalet/bozuk veridir, alış fiyatını baz al
       let rawCurrentPrice = row.current_price ? parseFloat(row.current_price) : avgCost;
       if (avgCost > 0 && (rawCurrentPrice > avgCost * 2.5 || rawCurrentPrice < avgCost * 0.2)) {
         rawCurrentPrice = avgCost;
+        pool.query('DELETE FROM asset_prices WHERE fund_code = $1', [row.fund_code]).catch(() => {});
       }
 
       const currentPrice = rawCurrentPrice;
@@ -722,15 +722,23 @@ router.get('/funds', async (req, res) => {
 router.post('/funds', async (req, res) => {
   const userId = getUserId(req);
   const { asset_type = 'Fon', fund_code, fund_name, action_type, units, unit_price, transaction_date } = req.body;
-  const u = parseFloat(units);
-  const p = parseFloat(unit_price);
+  const u = parseFloat(String(units).replace(',', '.'));
+  const p = parseFloat(String(unit_price).replace(',', '.'));
   const total_amount = u * p;
+  const cleanCode = String(fund_code).trim().toUpperCase();
   try {
+    // Eski bozuk/demo fiyat kalıntısı varsa sil ki 5K hayalet para oluşmasın
+    await pool.query('DELETE FROM asset_prices WHERE fund_code = $1 AND (current_price > $2 * 2.5 OR current_price < $2 * 0.2)', [cleanCode, p]);
+
     const result = await pool.query(
       `INSERT INTO fund_transactions (user_id, asset_type, fund_code, fund_name, action_type, units, unit_price, total_amount, transaction_date)
-       VALUES ($1, $2, UPPER($3), $4, $5, $6, $7, $8, $9) RETURNING *`,
-      [userId, asset_type, fund_code, fund_name, action_type, u, p, total_amount, transaction_date]
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+      [userId, asset_type, cleanCode, fund_name, action_type, u, p, total_amount, transaction_date]
     );
+
+    // Arka planda TEFAS / piyasa fiyatını hemen senkronize et
+    syncPortfolioMarketData(userId).catch(() => {});
+
     res.json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
