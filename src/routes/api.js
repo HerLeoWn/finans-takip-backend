@@ -471,7 +471,16 @@ router.get('/debts', async (req, res) => {
 
 router.post('/debts', async (req, res) => {
   const userId = getUserId(req);
-  const { title, amount, due_day, due_date, total_installments = 1, current_installment = 1 } = req.body;
+  const {
+    title,
+    amount,
+    due_day,
+    due_date,
+    total_installments = 1,
+    current_installment = 1,
+    is_variable = false,
+    monthly_schedule = [],
+  } = req.body;
   try {
     let parsedDueDay = parseInt(due_day, 10) || 15;
     let parsedDueDate = null;
@@ -483,10 +492,14 @@ router.post('/debts', async (req, res) => {
       }
     }
 
+    const scheduleArr = Array.isArray(monthly_schedule) ? monthly_schedule : [];
+    const firstAmt = scheduleArr.length > 0 && Number(scheduleArr[0]) > 0 ? Number(scheduleArr[0]) : parseFloat(amount || 0);
+    const totalInst = scheduleArr.length > 0 ? scheduleArr.length : parseInt(total_installments, 10) || 1;
+
     const result = await pool.query(
-      `INSERT INTO recurring_debts (user_id, title, amount, paid_amount, due_day, due_date, total_installments, current_installment) 
-       VALUES ($1, $2, $3, 0, $4, $5, $6, $7) RETURNING *`,
-      [userId, title, parseFloat(amount), parsedDueDay, parsedDueDate, parseInt(total_installments, 10) || 1, parseInt(current_installment, 10) || 1]
+      `INSERT INTO recurring_debts (user_id, title, amount, paid_amount, due_day, due_date, total_installments, current_installment, is_variable, needs_update, monthly_schedule) 
+       VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, FALSE, $9::jsonb) RETURNING *`,
+      [userId, title, firstAmt, parsedDueDay, parsedDueDate, totalInst, parseInt(current_installment, 10) || 1, Boolean(is_variable), JSON.stringify(scheduleArr)]
     );
     res.json(result.rows[0]);
   } catch (err) {
@@ -496,18 +509,45 @@ router.post('/debts', async (req, res) => {
 
 router.put('/debts/:id', async (req, res) => {
   const userId = getUserId(req);
-  const { title, amount, due_date, total_installments = 1, current_installment = 1 } = req.body;
+  const {
+    title,
+    amount,
+    due_date,
+    total_installments = 1,
+    current_installment = 1,
+    is_variable = false,
+    monthly_schedule = [],
+  } = req.body;
   try {
     let parsedDueDay = 15;
     if (due_date) {
       const dObj = new Date(due_date);
       if (!isNaN(dObj.getTime())) parsedDueDay = dObj.getDate();
     }
+    const scheduleArr = Array.isArray(monthly_schedule) ? monthly_schedule : [];
+    const curIdx = (parseInt(current_installment, 10) || 1) - 1;
+    const activeAmt =
+      scheduleArr.length > curIdx && Number(scheduleArr[curIdx]) > 0
+        ? Number(scheduleArr[curIdx])
+        : parseFloat(amount || 0);
+
     const result = await pool.query(
       `UPDATE recurring_debts
-       SET title = $1, amount = $2, due_day = $3, due_date = $4, total_installments = $5, current_installment = $6
-       WHERE id = $7 AND user_id = $8 RETURNING *`,
-      [title, parseFloat(amount), parsedDueDay, due_date || null, parseInt(total_installments, 10) || 1, parseInt(current_installment, 10) || 1, req.params.id, userId]
+       SET title = $1, amount = $2, due_day = $3, due_date = $4, total_installments = $5, current_installment = $6,
+           is_variable = $7, needs_update = FALSE, monthly_schedule = $8::jsonb
+       WHERE id = $9 AND user_id = $10 RETURNING *`,
+      [
+        title,
+        activeAmt,
+        parsedDueDay,
+        due_date || null,
+        parseInt(total_installments, 10) || 1,
+        parseInt(current_installment, 10) || 1,
+        Boolean(is_variable),
+        JSON.stringify(scheduleArr),
+        req.params.id,
+        userId,
+      ]
     );
     res.json(result.rows[0]);
   } catch (err) {
@@ -553,15 +593,40 @@ router.patch('/debts/:id/pay', async (req, res) => {
     if (debtRes.rows.length === 0) return res.status(404).json({ error: 'Borç bulunamadı' });
     const debt = debtRes.rows[0];
 
+    let nextDueDate = null;
+    if (debt.due_date) {
+      const cur = new Date(debt.due_date);
+      cur.setMonth(cur.getMonth() + 1);
+      nextDueDate = cur.toISOString().split('T')[0];
+    }
+
+    const scheduleArr = Array.isArray(debt.monthly_schedule) ? debt.monthly_schedule : [];
+    const nextInst = (debt.current_installment || 1) + 1;
+
+    // 1. Çok taksitli veya ay ay planlı borçsa bir sonraki aya geç ve varsa o ayın tutarını yükle
     if (debt.total_installments > 1 && debt.current_installment < debt.total_installments) {
-      let nextDueDate = null;
-      if (debt.due_date) {
-        const cur = new Date(debt.due_date);
-        cur.setMonth(cur.getMonth() + 1);
-        nextDueDate = cur.toISOString().split('T')[0];
-      }
+      const nextPlannedAmt =
+        scheduleArr.length >= nextInst && Number(scheduleArr[nextInst - 1]) > 0
+          ? Number(scheduleArr[nextInst - 1])
+          : parseFloat(debt.amount);
+      const needsUpd = Boolean(debt.is_variable) && !(scheduleArr.length >= nextInst && Number(scheduleArr[nextInst - 1]) > 0);
+
       const result = await pool.query(
-        `UPDATE recurring_debts SET current_installment = current_installment + 1, paid_amount = 0, due_date = COALESCE($1, due_date), last_paid_date = CURRENT_DATE WHERE id = $2 RETURNING *`,
+        `UPDATE recurring_debts
+         SET current_installment = $1, amount = $2, paid_amount = 0, needs_update = $3,
+             due_date = COALESCE($4, due_date), last_paid_date = CURRENT_DATE
+         WHERE id = $5 RETURNING *`,
+        [nextInst, nextPlannedAmt, needsUpd, nextDueDate, req.params.id]
+      );
+      return res.json(result.rows[0]);
+    }
+
+    // 2. Tek seferlik ama "Değişken Kredi Kartı Borcu" olarak işaretlenmişse gelecek aya devret ve güncelleme uyarısı yak
+    if (debt.is_variable) {
+      const result = await pool.query(
+        `UPDATE recurring_debts
+         SET paid_amount = 0, needs_update = TRUE, due_date = COALESCE($1, due_date), last_paid_date = CURRENT_DATE
+         WHERE id = $2 RETURNING *`,
         [nextDueDate, req.params.id]
       );
       return res.json(result.rows[0]);
