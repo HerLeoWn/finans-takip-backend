@@ -7,13 +7,12 @@ const { syncPortfolioMarketData, fetchPortfolioNews } = require('../services/mar
 
 const hashPassword = (pw) => crypto.createHash('sha256').update(String(pw)).digest('hex');
 
-// Aktif kullanıcı ID'sini header'dan okur
 const getUserId = (req) => {
   const uid = parseInt(req.headers['x-user-id'], 10);
   return !isNaN(uid) && uid > 0 ? uid : 1;
 };
 
-// KAYIT OL (Register)
+// KAYIT OL
 router.post('/auth/register', async (req, res) => {
   const { name, username, email, password, terms_accepted, kvkk_accepted } = req.body;
   if (!name || !username || !email || !password) {
@@ -23,7 +22,6 @@ router.post('/auth/register', async (req, res) => {
     return res.status(400).json({ error: 'Devam etmek için Kullanıcı Sözleşmesi ve KVKK onaylarını işaretlemelisiniz.' });
   }
 
-  // Şifre kuralı: En az 8 karakter, 1 büyük, 1 küçük, 1 sembol
   const strongPw = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{8,}$/;
   if (!strongPw.test(password)) {
     return res.status(400).json({ error: 'Şifreniz en az 8 karakter, 1 büyük harf, 1 küçük harf ve 1 sembol içermelidir.' });
@@ -64,7 +62,7 @@ router.post('/auth/register', async (req, res) => {
   }
 });
 
-// GİRİŞ YAP (Kullanıcı Adı + Şifre ile)
+// GİRİŞ YAP
 router.post('/auth/login', async (req, res) => {
   const { username, password } = req.body;
   if (!username || !password) {
@@ -102,7 +100,6 @@ router.post('/auth/login', async (req, res) => {
   }
 });
 
-// KULLANICI ADIMI UNUTTUM
 router.post('/auth/forgot-username', async (req, res) => {
   const { email } = req.body;
   if (!email) return res.status(400).json({ error: 'Kayıtlı e-posta adresinizi girin.' });
@@ -123,7 +120,6 @@ router.post('/auth/forgot-username', async (req, res) => {
   }
 });
 
-// ŞİFREMİ UNUTTUM / YENİ ŞİFRE BELİRLE
 router.post('/auth/reset-password', async (req, res) => {
   const { email, username, new_password } = req.body;
   if (!email || !username || !new_password) {
@@ -165,72 +161,114 @@ router.post('/push-token', async (req, res) => {
   }
 });
 
-// Dashboard
+// HIZLANDIRILMIŞ PARALEL DASHBOARD
 router.get('/dashboard', async (req, res) => {
   const userId = getUserId(req);
   try {
-    const balanceRes = await pool.query(
-      `SELECT 
-        COALESCE(SUM(CASE WHEN type = 'income' AND COALESCE(account_type, 'Banka') != 'Kredi Kartı' THEN amount ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN type = 'expense' AND COALESCE(account_type, 'Banka') != 'Kredi Kartı' THEN amount ELSE 0 END), 0) AS current_balance,
-        COALESCE(SUM(CASE WHEN type = 'income' AND COALESCE(account_type, 'Banka') = 'Banka' THEN amount ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN type = 'expense' AND COALESCE(account_type, 'Banka') = 'Banka' THEN amount ELSE 0 END), 0) AS bank_balance,
-        COALESCE(SUM(CASE WHEN type = 'income' AND account_type = 'Nakit' THEN amount ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN type = 'expense' AND account_type = 'Nakit' THEN amount ELSE 0 END), 0) AS cash_balance,
-        COALESCE(SUM(CASE WHEN type = 'expense' AND account_type = 'Kredi Kartı' THEN amount ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN type = 'income' AND account_type = 'Kredi Kartı' THEN amount ELSE 0 END), 0) AS card_spending
-      FROM transactions WHERE user_id = $1`,
-      [userId]
-    );
-
-    // Yatırım Portföyü Güncel Toplam Değerini Hesapla
-    const portfolioValRes = await pool.query(
-      `SELECT 
-        COALESCE(SUM(
-          net_units * COALESCE(current_price, avg_cost)
-        ), 0) AS portfolio_value
-      FROM (
-        SELECT 
-          ft.fund_code,
-          SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) as net_units,
-          CASE WHEN SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
-            THEN SUM(CASE WHEN ft.action_type = 'buy' THEN ft.total_amount ELSE -ft.total_amount END) /
-                 SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END)
-            ELSE 0 END as avg_cost,
-          ap.current_price
+    const [
+      balanceRes,
+      portfolioValRes,
+      incomesRes,
+      userRes,
+      monthlyStatsRes,
+      monthlyBreakdownRes,
+      recentTxRes,
+      totalTxCountRes,
+      limitsRes,
+      weeklyHabitSpentRes,
+      topAssetRes,
+      smartPlan,
+    ] = await Promise.all([
+      pool.query(
+        `SELECT 
+          COALESCE(SUM(CASE WHEN type = 'income' AND COALESCE(account_type, 'Banka') != 'Kredi Kartı' THEN amount ELSE 0 END), 0) -
+          COALESCE(SUM(CASE WHEN type = 'expense' AND COALESCE(account_type, 'Banka') != 'Kredi Kartı' THEN amount ELSE 0 END), 0) AS current_balance,
+          COALESCE(SUM(CASE WHEN type = 'income' AND COALESCE(account_type, 'Banka') = 'Banka' THEN amount ELSE 0 END), 0) -
+          COALESCE(SUM(CASE WHEN type = 'expense' AND COALESCE(account_type, 'Banka') = 'Banka' THEN amount ELSE 0 END), 0) AS bank_balance,
+          COALESCE(SUM(CASE WHEN type = 'income' AND account_type = 'Nakit' THEN amount ELSE 0 END), 0) -
+          COALESCE(SUM(CASE WHEN type = 'expense' AND account_type = 'Nakit' THEN amount ELSE 0 END), 0) AS cash_balance,
+          COALESCE(SUM(CASE WHEN type = 'expense' AND account_type = 'Kredi Kartı' THEN amount ELSE 0 END), 0) -
+          COALESCE(SUM(CASE WHEN type = 'income' AND account_type = 'Kredi Kartı' THEN amount ELSE 0 END), 0) AS card_spending
+        FROM transactions WHERE user_id = $1`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT 
+          COALESCE(SUM(net_units * COALESCE(current_price, avg_cost)), 0) AS portfolio_value
+        FROM (
+          SELECT 
+            ft.fund_code,
+            SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) as net_units,
+            CASE WHEN SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
+              THEN SUM(CASE WHEN ft.action_type = 'buy' THEN ft.total_amount ELSE -ft.total_amount END) /
+                   SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END)
+              ELSE 0 END as avg_cost,
+            ap.current_price
+          FROM fund_transactions ft
+          LEFT JOIN asset_prices ap ON ft.fund_code = ap.fund_code
+          WHERE ft.user_id = $1
+          GROUP BY ft.fund_code, ap.current_price
+          HAVING SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
+        ) sub`,
+        [userId]
+      ),
+      pool.query('SELECT * FROM income_sources WHERE user_id = $1 ORDER BY id ASC', [userId]),
+      pool.query('SELECT weekly_income FROM users WHERE id = $1', [userId]),
+      pool.query(
+        `SELECT 
+          COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS month_income,
+          COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS month_expense
+        FROM transactions
+        WHERE user_id = $1 AND DATE_TRUNC('month', transaction_date) = DATE_TRUNC('month', CURRENT_DATE)`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT category, SUM(amount) AS total, SUM(quantity) AS total_qty
+        FROM transactions
+        WHERE user_id = $1 AND type = 'expense'
+          AND DATE_TRUNC('month', transaction_date) = DATE_TRUNC('month', CURRENT_DATE)
+        GROUP BY category ORDER BY total DESC`,
+        [userId]
+      ),
+      pool.query('SELECT * FROM transactions WHERE user_id = $1 ORDER BY transaction_date DESC LIMIT 25', [userId]),
+      pool.query('SELECT COUNT(*)::int as cnt FROM transactions WHERE user_id = $1', [userId]),
+      pool.query('SELECT COALESCE(SUM(weekly_max_amount), 0) as total_weekly_limit FROM habit_limits WHERE user_id = $1 AND weekly_max_amount IS NOT NULL', [userId]),
+      pool.query(
+        `SELECT COALESCE(SUM(t.amount), 0) as spent, COUNT(t.id)::int as habit_tx_cnt
+        FROM transactions t
+        JOIN habit_limits h ON LOWER(t.category) = LOWER(h.category) AND h.user_id = $1
+        WHERE t.user_id = $1 AND t.type = 'expense' AND h.weekly_max_amount IS NOT NULL
+          AND t.transaction_date >= CURRENT_DATE - INTERVAL '7 days'`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT ft.fund_code, COALESCE(ap.current_price, MAX(ft.unit_price)) as ref_price
         FROM fund_transactions ft
         LEFT JOIN asset_prices ap ON ft.fund_code = ap.fund_code
         WHERE ft.user_id = $1
         GROUP BY ft.fund_code, ap.current_price
         HAVING SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
-      ) sub`,
-      [userId]
-    );
+        LIMIT 1`,
+        [userId]
+      ),
+      calculateSmartPlan(userId),
+    ]);
+
     const portfolioValue = parseFloat(portfolioValRes.rows[0]?.portfolio_value || 0);
-
-    // Çoklu Gelir Kaynaklarından Ay Sonu Tahmini Eline Geçecek Parayı Hesapla
-    const incomesRes = await pool.query(
-      'SELECT * FROM income_sources WHERE user_id = $1 ORDER BY id ASC',
-      [userId]
-    );
-    const userRes = await pool.query('SELECT weekly_income FROM users WHERE id = $1', [userId]);
     const fallbackWeekly = parseFloat(userRes.rows[0]?.weekly_income || 10000);
-
-    let estimatedMonthEndCash = 0;
     const incomeSources = incomesRes.rows;
 
+    let estimatedMonthEndCash = 0;
     if (incomeSources.length === 0) {
       estimatedMonthEndCash = fallbackWeekly * 4;
     } else {
       const now = new Date();
       const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-
       for (const src of incomeSources) {
         const amt = parseFloat(src.amount);
         if (src.frequency === 'monthly') {
           estimatedMonthEndCash += amt;
         } else if (src.frequency === 'weekly') {
-          // Bu ay içinde seçilen haftanın gününün (0=Pazar..6=Cmt) kaç kez denk geldiğini say
           let occurrences = 0;
           for (let d = 1; d <= daysInMonth; d++) {
             const dt = new Date(now.getFullYear(), now.getMonth(), d);
@@ -244,62 +282,11 @@ router.get('/dashboard', async (req, res) => {
       }
     }
 
-    const monthlyStatsRes = await pool.query(
-      `SELECT 
-        COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS month_income,
-        COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS month_expense
-      FROM transactions
-      WHERE user_id = $1 AND DATE_TRUNC('month', transaction_date) = DATE_TRUNC('month', CURRENT_DATE)`,
-      [userId]
-    );
-
-    const monthlyBreakdownRes = await pool.query(
-      `SELECT category, SUM(amount) AS total, SUM(quantity) AS total_qty
-      FROM transactions
-      WHERE user_id = $1 AND type = 'expense'
-        AND DATE_TRUNC('month', transaction_date) = DATE_TRUNC('month', CURRENT_DATE)
-      GROUP BY category ORDER BY total DESC`,
-      [userId]
-    );
-
-    const recentTxRes = await pool.query(
-      'SELECT * FROM transactions WHERE user_id = $1 ORDER BY transaction_date DESC LIMIT 25',
-      [userId]
-    );
-
-    const totalTxCountRes = await pool.query(
-      'SELECT COUNT(*)::int as cnt FROM transactions WHERE user_id = $1',
-      [userId]
-    );
     const totalTxCount = totalTxCountRes.rows[0].cnt;
-
-    const limitsRes = await pool.query(
-      'SELECT COALESCE(SUM(weekly_max_amount), 0) as total_weekly_limit FROM habit_limits WHERE user_id = $1 AND weekly_max_amount IS NOT NULL',
-      [userId]
-    );
-    const weeklyHabitSpentRes = await pool.query(
-      `SELECT COALESCE(SUM(t.amount), 0) as spent, COUNT(t.id)::int as habit_tx_cnt
-      FROM transactions t
-      JOIN habit_limits h ON LOWER(t.category) = LOWER(h.category) AND h.user_id = $1
-      WHERE t.user_id = $1 AND t.type = 'expense' AND h.weekly_max_amount IS NOT NULL
-        AND t.transaction_date >= CURRENT_DATE - INTERVAL '7 days'`,
-      [userId]
-    );
     const totalWeeklyHabitLimit = parseFloat(limitsRes.rows[0].total_weekly_limit);
     const weeklyHabitSpent = parseFloat(weeklyHabitSpentRes.rows[0].spent);
     const habitTxCnt = weeklyHabitSpentRes.rows[0].habit_tx_cnt;
     const habitSavedThisWeek = Math.max(0, Math.round(totalWeeklyHabitLimit - weeklyHabitSpent));
-
-    const topAssetRes = await pool.query(
-      `SELECT ft.fund_code, COALESCE(ap.current_price, MAX(ft.unit_price)) as ref_price
-      FROM fund_transactions ft
-      LEFT JOIN asset_prices ap ON ft.fund_code = ap.fund_code
-      WHERE ft.user_id = $1
-      GROUP BY ft.fund_code, ap.current_price
-      HAVING SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
-      LIMIT 1`,
-      [userId]
-    );
 
     let habitBridgeTip = null;
     if (totalTxCount === 0) {
@@ -317,10 +304,6 @@ router.get('/dashboard', async (req, res) => {
       habitBridgeTip = 'Düzenli kayıt tutmak finansal özgürlüğün ilk adımıdır. Harcamalarını girdikçe Vexa sana özel tasarruf fırsatları çıkaracak.';
     }
 
-    const smartPlan = await calculateSmartPlan(userId);
-    const monthIncome = parseFloat(monthlyStatsRes.rows[0].month_income);
-    const monthExpense = parseFloat(monthlyStatsRes.rows[0].month_expense);
-
     res.json({
       currentBalance: parseFloat(balanceRes.rows[0].current_balance),
       wallets: {
@@ -331,8 +314,8 @@ router.get('/dashboard', async (req, res) => {
       },
       estimatedMonthEndCash: Math.round(estimatedMonthEndCash),
       incomeSourcesCount: incomeSources.length,
-      monthIncome,
-      monthExpense,
+      monthIncome: parseFloat(monthlyStatsRes.rows[0].month_income),
+      monthExpense: parseFloat(monthlyStatsRes.rows[0].month_expense),
       monthlyBreakdown: monthlyBreakdownRes.rows.map((r) => ({
         category: r.category,
         total: parseFloat(r.total),
@@ -347,13 +330,15 @@ router.get('/dashboard', async (req, res) => {
   }
 });
 
-// Ayarlar & Çoklu Gelir Kaynakları
+// Ayarlar & Çoklu Gelir
 router.get('/settings', async (req, res) => {
   const userId = getUserId(req);
   try {
-    const userRes = await pool.query('SELECT weekly_income FROM users WHERE id = $1', [userId]);
-    const limitsRes = await pool.query('SELECT * FROM habit_limits WHERE user_id = $1 ORDER BY id ASC', [userId]);
-    const incomesRes = await pool.query('SELECT * FROM income_sources WHERE user_id = $1 ORDER BY id ASC', [userId]);
+    const [userRes, limitsRes, incomesRes] = await Promise.all([
+      pool.query('SELECT weekly_income FROM users WHERE id = $1', [userId]),
+      pool.query('SELECT * FROM habit_limits WHERE user_id = $1 ORDER BY id ASC', [userId]),
+      pool.query('SELECT * FROM income_sources WHERE user_id = $1 ORDER BY id ASC', [userId]),
+    ]);
     res.json({
       weeklyIncome: parseFloat(userRes.rows[0]?.weekly_income || 10000),
       limits: limitsRes.rows,
@@ -398,7 +383,6 @@ router.post('/income-sources', async (req, res) => {
       [userId, title || 'Ana Gelir', frequency, parseFloat(amount), parseInt(pay_day, 10) || 1, parseInt(days_per_week, 10) || 5]
     );
 
-    // Kullanıcının toplam haftalık eşdeğer gelirini güncelle (borç planlayıcı ile uyumlu çalışsın)
     const allRes = await pool.query('SELECT * FROM income_sources WHERE user_id = $1', [userId]);
     let weeklyEq = 0;
     for (const s of allRes.rows) {
@@ -474,7 +458,7 @@ router.delete('/transactions/:id', async (req, res) => {
   }
 });
 
-// Borçlar
+// Borçlar (Tam tarih due_date + Düzenleme PUT + Silme DELETE destekli)
 router.get('/debts', async (req, res) => {
   const userId = getUserId(req);
   try {
@@ -487,14 +471,55 @@ router.get('/debts', async (req, res) => {
 
 router.post('/debts', async (req, res) => {
   const userId = getUserId(req);
-  const { title, amount, due_day, total_installments = 1, current_installment = 1 } = req.body;
+  const { title, amount, due_day, due_date, total_installments = 1, current_installment = 1 } = req.body;
   try {
+    let parsedDueDay = parseInt(due_day, 10) || 15;
+    let parsedDueDate = null;
+    if (due_date) {
+      parsedDueDate = due_date;
+      const dObj = new Date(due_date);
+      if (!isNaN(dObj.getTime())) {
+        parsedDueDay = dObj.getDate();
+      }
+    }
+
     const result = await pool.query(
-      `INSERT INTO recurring_debts (user_id, title, amount, paid_amount, due_day, total_installments, current_installment) 
-       VALUES ($1, $2, $3, 0, $4, $5, $6) RETURNING *`,
-      [userId, title, amount, due_day, total_installments, current_installment]
+      `INSERT INTO recurring_debts (user_id, title, amount, paid_amount, due_day, due_date, total_installments, current_installment) 
+       VALUES ($1, $2, $3, 0, $4, $5, $6, $7) RETURNING *`,
+      [userId, title, parseFloat(amount), parsedDueDay, parsedDueDate, parseInt(total_installments, 10) || 1, parseInt(current_installment, 10) || 1]
     );
     res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/debts/:id', async (req, res) => {
+  const userId = getUserId(req);
+  const { title, amount, due_date, total_installments = 1, current_installment = 1 } = req.body;
+  try {
+    let parsedDueDay = 15;
+    if (due_date) {
+      const dObj = new Date(due_date);
+      if (!isNaN(dObj.getTime())) parsedDueDay = dObj.getDate();
+    }
+    const result = await pool.query(
+      `UPDATE recurring_debts
+       SET title = $1, amount = $2, due_day = $3, due_date = $4, total_installments = $5, current_installment = $6
+       WHERE id = $7 AND user_id = $8 RETURNING *`,
+      [title, parseFloat(amount), parsedDueDay, due_date || null, parseInt(total_installments, 10) || 1, parseInt(current_installment, 10) || 1, req.params.id, userId]
+    );
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/debts/:id', async (req, res) => {
+  const userId = getUserId(req);
+  try {
+    await pool.query('DELETE FROM recurring_debts WHERE id = $1 AND user_id = $2', [req.params.id, userId]);
+    res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -529,9 +554,15 @@ router.patch('/debts/:id/pay', async (req, res) => {
     const debt = debtRes.rows[0];
 
     if (debt.total_installments > 1 && debt.current_installment < debt.total_installments) {
+      let nextDueDate = null;
+      if (debt.due_date) {
+        const cur = new Date(debt.due_date);
+        cur.setMonth(cur.getMonth() + 1);
+        nextDueDate = cur.toISOString().split('T')[0];
+      }
       const result = await pool.query(
-        `UPDATE recurring_debts SET current_installment = current_installment + 1, paid_amount = 0, last_paid_date = CURRENT_DATE WHERE id = $1 RETURNING *`,
-        [req.params.id]
+        `UPDATE recurring_debts SET current_installment = current_installment + 1, paid_amount = 0, due_date = COALESCE($1, due_date), last_paid_date = CURRENT_DATE WHERE id = $2 RETURNING *`,
+        [nextDueDate, req.params.id]
       );
       return res.json(result.rows[0]);
     }
@@ -550,27 +581,25 @@ router.patch('/debts/:id/pay', async (req, res) => {
 router.get('/funds', async (req, res) => {
   const userId = getUserId(req);
   try {
-    const txRes = await pool.query(
-      'SELECT * FROM fund_transactions WHERE user_id = $1 ORDER BY transaction_date DESC, id DESC',
-      [userId]
-    );
-
-    const summaryRes = await pool.query(
-      `SELECT 
-        ft.asset_type,
-        ft.fund_code,
-        MAX(ft.fund_name) as fund_name,
-        SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) as net_units,
-        SUM(CASE WHEN ft.action_type = 'buy' THEN ft.total_amount ELSE -ft.total_amount END) as net_invested,
-        ap.current_price, ap.daily_change_pct, ap.weekly_change_pct, ap.monthly_change_pct, ap.updated_at
-      FROM fund_transactions ft
-      LEFT JOIN asset_prices ap ON ft.fund_code = ap.fund_code
-      WHERE ft.user_id = $1
-      GROUP BY ft.asset_type, ft.fund_code, ap.current_price, ap.daily_change_pct, ap.weekly_change_pct, ap.monthly_change_pct, ap.updated_at
-      HAVING SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
-      ORDER BY net_invested DESC`,
-      [userId]
-    );
+    const [txRes, summaryRes] = await Promise.all([
+      pool.query('SELECT * FROM fund_transactions WHERE user_id = $1 ORDER BY transaction_date DESC, id DESC', [userId]),
+      pool.query(
+        `SELECT 
+          ft.asset_type,
+          ft.fund_code,
+          MAX(ft.fund_name) as fund_name,
+          SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) as net_units,
+          SUM(CASE WHEN ft.action_type = 'buy' THEN ft.total_amount ELSE -ft.total_amount END) as net_invested,
+          ap.current_price, ap.daily_change_pct, ap.weekly_change_pct, ap.monthly_change_pct, ap.updated_at
+        FROM fund_transactions ft
+        LEFT JOIN asset_prices ap ON ft.fund_code = ap.fund_code
+        WHERE ft.user_id = $1
+        GROUP BY ft.asset_type, ft.fund_code, ap.current_price, ap.daily_change_pct, ap.weekly_change_pct, ap.monthly_change_pct, ap.updated_at
+        HAVING SUM(CASE WHEN ft.action_type = 'buy' THEN ft.units ELSE -ft.units END) > 0
+        ORDER BY net_invested DESC`,
+        [userId]
+      ),
+    ]);
 
     let totalCost = 0;
     let totalCurrentValue = 0;
@@ -579,7 +608,14 @@ router.get('/funds', async (req, res) => {
       const units = parseFloat(row.net_units);
       const cost = parseFloat(row.net_invested);
       const avgCost = units > 0 ? cost / units : 0;
-      const currentPrice = row.current_price ? parseFloat(row.current_price) : avgCost;
+
+      // Eğer ap.current_price alış maliyetinden 2.5 kat fazlaysa hayalet/bozuk veridir, alış fiyatını baz al
+      let rawCurrentPrice = row.current_price ? parseFloat(row.current_price) : avgCost;
+      if (avgCost > 0 && (rawCurrentPrice > avgCost * 2.5 || rawCurrentPrice < avgCost * 0.2)) {
+        rawCurrentPrice = avgCost;
+      }
+
+      const currentPrice = rawCurrentPrice;
       const currentValue = units * currentPrice;
       const pnl = currentValue - cost;
       const pnlPercent = cost > 0 ? (pnl / cost) * 100 : 0;
@@ -621,47 +657,20 @@ router.get('/funds', async (req, res) => {
 router.post('/funds', async (req, res) => {
   const userId = getUserId(req);
   const { asset_type = 'Fon', fund_code, fund_name, action_type, units, unit_price, transaction_date } = req.body;
-  const total_amount = parseFloat(units) * parseFloat(unit_price);
+  const u = parseFloat(units);
+  const p = parseFloat(unit_price);
+  const total_amount = u * p;
   try {
     const result = await pool.query(
       `INSERT INTO fund_transactions (user_id, asset_type, fund_code, fund_name, action_type, units, unit_price, total_amount, transaction_date)
        VALUES ($1, $2, UPPER($3), $4, $5, $6, $7, $8, $9) RETURNING *`,
-      [userId, asset_type, fund_code, fund_name, action_type, units, unit_price, total_amount, transaction_date]
+      [userId, asset_type, fund_code, fund_name, action_type, u, p, total_amount, transaction_date]
     );
     res.json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
-
-
-router.put('/funds/:id', async (req, res) => {
-  const userId = getUserId(req);
-  const { fund_code, asset_type = 'Fon', action_type = 'buy', units, unit_price } = req.body;
-  const total_amount = parseFloat(units) * parseFloat(unit_price);
-  try {
-    const result = await pool.query(
-      `UPDATE fund_transactions
-       SET fund_code = UPPER($1), asset_type = $2, action_type = $3, units = $4, unit_price = $5, total_amount = $6
-       WHERE id = $7 AND user_id = $8 RETURNING *`,
-      [fund_code, asset_type, action_type, parseFloat(units), parseFloat(unit_price), total_amount, req.params.id, userId]
-    );
-    res.json(result.rows[0]);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.delete('/funds/:id', async (req, res) => {
-  const userId = getUserId(req);
-  try {
-    await pool.query('DELETE FROM fund_transactions WHERE id = $1 AND user_id = $2', [req.params.id, userId]);
-    res.json({ success: true });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 
 router.put('/funds/:id', async (req, res) => {
   const userId = getUserId(req);
@@ -703,11 +712,17 @@ router.post('/funds/sync', async (req, res) => {
 router.get('/funds/news', async (req, res) => {
   const userId = getUserId(req);
   try {
-    const alertsRes = await pool.query(
-      'SELECT * FROM portfolio_alerts WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20',
-      [userId]
-    );
-    const news = await fetchPortfolioNews(userId);
+    const [alertsRes, news] = await Promise.all([
+      pool.query(
+        `SELECT DISTINCT ON (fund_code, title) *
+         FROM portfolio_alerts
+         WHERE user_id = $1
+         ORDER BY fund_code, title, created_at DESC
+         LIMIT 20`,
+        [userId]
+      ),
+      fetchPortfolioNews(userId),
+    ]);
     res.json({ alerts: alertsRes.rows, news });
   } catch (err) {
     res.status(500).json({ error: err.message });
