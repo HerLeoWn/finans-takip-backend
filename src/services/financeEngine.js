@@ -7,7 +7,7 @@ const calculateSmartPlan = async (userId = 1) => {
   const weeklyIncome = parseFloat(user.weekly_income);
 
   const debtsRes = await pool.query(
-    'SELECT * FROM recurring_debts WHERE user_id = $1 AND is_paid = FALSE ORDER BY due_day ASC',
+    'SELECT * FROM recurring_debts WHERE user_id = $1 AND is_paid = FALSE ORDER BY COALESCE(due_date, CURRENT_DATE) ASC, due_day ASC',
     [userId]
   );
 
@@ -18,14 +18,25 @@ const calculateSmartPlan = async (userId = 1) => {
 
   let totalUpcomingDebt = 0;
   let recommendedWeeklySave = 0;
+  const startOfToday = new Date(currentYear, currentMonth, currentDay);
+
   const upcomingList = debtsRes.rows.map((debt) => {
-    let targetDate = new Date(currentYear, currentMonth, debt.due_day);
-    if (debt.due_day < currentDay) {
-      targetDate = new Date(currentYear, currentMonth + 1, debt.due_day);
+    let targetDate;
+    if (debt.due_date) {
+      const iso = debt.due_date instanceof Date
+        ? debt.due_date.toISOString().split('T')[0]
+        : String(debt.due_date).split('T')[0];
+      const [y, m, d] = iso.split('-').map(Number);
+      targetDate = new Date(y, m - 1, d);
+    } else {
+      targetDate = new Date(currentYear, currentMonth, debt.due_day || currentDay);
+      if ((debt.due_day || currentDay) < currentDay) {
+        targetDate = new Date(currentYear, currentMonth + 1, debt.due_day || currentDay);
+      }
     }
 
-    const diffTime = targetDate - today;
-    const daysLeft = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
+    const diffTime = targetDate.getTime() - startOfToday.getTime();
+    const daysLeft = Math.max(0, Math.round(diffTime / (1000 * 60 * 60 * 24)));
     const paydaysLeft = Math.max(1, Math.ceil(daysLeft / 7));
 
     const totalAmt = parseFloat(debt.amount);

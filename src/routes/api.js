@@ -811,6 +811,26 @@ router.post('/funds/sync', async (req, res) => {
   }
 });
 
+router.delete('/funds/alerts/:id', async (req, res) => {
+  const userId = getUserId(req);
+  try {
+    await pool.query('DELETE FROM portfolio_alerts WHERE id = $1 AND user_id = $2', [req.params.id, userId]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/funds/alerts', async (req, res) => {
+  const userId = getUserId(req);
+  try {
+    await pool.query('DELETE FROM portfolio_alerts WHERE user_id = $1', [userId]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/funds/news', async (req, res) => {
   const userId = getUserId(req);
   try {
