@@ -162,6 +162,28 @@ router.post('/push-token', async (req, res) => {
 });
 
 // HIZLANDIRILMIŞ PARALEL DASHBOARD
+
+// Hızlı Sağlık Kontrolü (Warm-up & 502/Offline Algılama)
+router.get('/health', (req, res) => {
+  res.json({ status: 'ok', timestamp: Date.now() });
+});
+
+// Uygulama Sürüm ve Güncelleme Kontrolü
+router.get('/app-version', (req, res) => {
+  res.json({
+    latestVersion: '1.2.0',
+    minSupportedVersion: '1.0.0',
+    forceUpdate: false,
+    title: 'VEXA v1.2.0 Yayında!',
+    releaseNotes: [
+      'Midas canlı fon fiyat çekici ve koyu bildirim kartı eklendi.',
+      'Esnek aylık borç planlayıcı (4K-3K-2K-1K) devreye alındı.',
+      'Ana ekran ve kilit ekranı Piyasa & Haber widgetları yenilendi.',
+    ],
+    downloadUrl: 'https://expo.dev',
+  });
+});
+
 router.get('/dashboard', async (req, res) => {
   const userId = getUserId(req);
   try {
