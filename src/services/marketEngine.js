@@ -15,6 +15,21 @@ const TEFAS_HEADERS = {
 async function fetchTefasFundMetrics(fundCode) {
   const code = String(fundCode || '').trim().toUpperCase();
   try {
+    // 1. Önce TEFAS ana sayfasından oturum çerezi (cookie) al
+    const initRes = await fetch('https://www.tefas.gov.tr/TarihselVeriler.aspx', {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'tr-TR,tr;q=0.9',
+      },
+    });
+    const rawCookie = initRes.headers.get('set-cookie') || '';
+    const cookieHeader = rawCookie
+      .split(',')
+      .map((c) => c.split(';')[0].trim())
+      .filter(Boolean)
+      .join('; ');
+
     const end = new Date();
     const start = new Date();
     start.setDate(end.getDate() - 35);
@@ -38,7 +53,10 @@ async function fetchTefasFundMetrics(fundCode) {
 
     const res = await fetch('https://www.tefas.gov.tr/api/DB/BindHistoryInfo', {
       method: 'POST',
-      headers: TEFAS_HEADERS,
+      headers: {
+        ...TEFAS_HEADERS,
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
       body: body.toString(),
       signal: controller.signal,
     });
@@ -75,55 +93,7 @@ async function fetchTefasFundMetrics(fundCode) {
       }
     }
   } catch (err) {
-    console.log(`TEFAS BindHistoryInfo hatası (${code}):`, err.message);
-  }
-
-  // Yedek TEFAS endpoint: BindComparisonFundReturns
-  try {
-    const controller2 = new AbortController();
-    const timer2 = setTimeout(() => controller2.abort(), 9000);
-    const body2 = new URLSearchParams({
-      calismatipi: '2',
-      fontip: 'YAT',
-      sfontur: '',
-      kurucukod: '',
-      fongrup: '',
-      bastarih: 'Başlangıç',
-      bittarih: 'Bitiş',
-      fonturkod: '',
-      fonunvantip: '',
-      strperiod: '1,1,1,1,1,1,1',
-      islemdurum: '1',
-    });
-
-    const res2 = await fetch('https://www.tefas.gov.tr/api/DB/BindComparisonFundReturns', {
-      method: 'POST',
-      headers: { ...TEFAS_HEADERS, Referer: 'https://www.tefas.gov.tr/FonKarsilastirma.aspx' },
-      body: body2.toString(),
-      signal: controller2.signal,
-    });
-    clearTimeout(timer2);
-
-    if (res2.ok) {
-      const text2 = await res2.text();
-      if (text2 && text2.trim().startsWith('{')) {
-        const json2 = JSON.parse(text2);
-        const hit = (json2.data || []).find((item) => String(item.FONKODU || '').toUpperCase() === code);
-        if (hit && hit.SONFIYAT) {
-          const p = parseFloat(String(hit.SONFIYAT).replace(',', '.'));
-          if (p > 0) {
-            return {
-              price: Number(p.toFixed(6)),
-              dailyPct: Number(parseFloat(String(hit.GETIRI1G || 0).replace(',', '.')) || 0),
-              weeklyPct: Number(parseFloat(String(hit.GETIRI1H || 0).replace(',', '.')) || 0),
-              monthlyPct: Number(parseFloat(String(hit.GETIRI1A || 0).replace(',', '.')) || 0),
-            };
-          }
-        }
-      }
-    }
-  } catch (err2) {
-    console.log(`TEFAS yedek endpoint hatası (${code}):`, err2.message);
+    console.log(`TEFAS cookie+history hatası (${code}):`, err.message);
   }
 
   return null;
