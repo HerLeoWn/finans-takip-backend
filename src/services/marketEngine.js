@@ -14,6 +14,34 @@ const TEFAS_HEADERS = {
 
 async function fetchTefasFundMetrics(fundCode) {
   const code = String(fundCode || '').trim().toUpperCase();
+  // Yöntem 0: TEFAS FonAnaliz.aspx HTML sayfasından doğrudan Son Fiyat (TL) çek
+  try {
+    const htmlRes = await fetch(`https://www.tefas.gov.tr/FonAnaliz.aspx?FonKod=${encodeURIComponent(code)}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'tr-TR,tr;q=0.9',
+      },
+    });
+    if (htmlRes.ok) {
+      const html = await htmlRes.text();
+      const priceMatch = html.match(/Son Fiyat\s*\(TL\)[\s\S]{0,250}?<span[^>]*>\s*([0-9.,]+)\s*<\/span>/i);
+      const dailyMatch = html.match(/Günlük Getiri\s*\(%\)[\s\S]{0,250}?<span[^>]*>\s*%?\s*([-0-9.,]+)\s*<\/span>/i);
+      if (priceMatch && priceMatch[1]) {
+        const latestPrice = parseFloat(priceMatch[1].replace(/\./g, '').replace(',', '.'));
+        const dailyPct = dailyMatch && dailyMatch[1] ? parseFloat(dailyMatch[1].replace(',', '.')) : 0;
+        if (latestPrice && !isNaN(latestPrice) && latestPrice > 0) {
+          return {
+            price: Number(latestPrice.toFixed(6)),
+            dailyPct: isNaN(dailyPct) ? 0 : dailyPct,
+            weeklyPct: 0,
+            monthlyPct: 0,
+          };
+        }
+      }
+    }
+  } catch (e) {}
+
   try {
     // 1. Önce TEFAS ana sayfasından oturum çerezi (cookie) al
     const initRes = await fetch('https://www.tefas.gov.tr/TarihselVeriler.aspx', {
