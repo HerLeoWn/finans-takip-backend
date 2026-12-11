@@ -1,8 +1,19 @@
 const { pool } = require('../config/db');
 const { sendPushNotification } = require('./notificationService');
 
-// TEFAS Fon Verisi Çekici (Son 32 günlük geçmişten günlük, haftalık, aylık değişim hesaplar)
+const TEFAS_HEADERS = {
+  'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+  'X-Requested-With': 'XMLHttpRequest',
+  Accept: 'application/json, text/javascript, */*; q=0.01',
+  'Accept-Language': 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7',
+  Origin: 'https://www.tefas.gov.tr',
+  Referer: 'https://www.tefas.gov.tr/TarihselVeriler.aspx',
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+};
+
 async function fetchTefasFundMetrics(fundCode) {
+  const code = String(fundCode || '').trim().toUpperCase();
   try {
     const end = new Date();
     const start = new Date();
@@ -14,7 +25,7 @@ async function fetchTefasFundMetrics(fundCode) {
     const body = new URLSearchParams({
       fontip: 'YAT',
       sfontur: '',
-      fonkod: fundCode.toUpperCase(),
+      fonkod: code,
       fongrup: '',
       bastarih: fmt(start),
       bittarih: fmt(end),
@@ -22,42 +33,102 @@ async function fetchTefasFundMetrics(fundCode) {
       fonunvantip: '',
     });
 
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+
     const res = await fetch('https://www.tefas.gov.tr/api/DB/BindHistoryInfo', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'X-Requested-With': 'XMLHttpRequest',
-        Referer: 'https://www.tefas.gov.tr/TarihselVeriler.aspx',
-        'User-Agent': 'Mozilla/5.0',
-      },
+      headers: TEFAS_HEADERS,
       body: body.toString(),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const text = await res.text();
+      if (text && text.trim().startsWith('{')) {
+        const json = JSON.parse(text);
+        const list = (json.data || []).sort((a, b) => Number(b.TARIH) - Number(a.TARIH));
+        if (list.length > 0) {
+          const latestPrice = parseFloat(String(list[0].FIYAT).replace(',', '.'));
+          if (latestPrice && !isNaN(latestPrice) && latestPrice > 0) {
+            const prevDayPrice = list[1] ? parseFloat(String(list[1].FIYAT).replace(',', '.')) : latestPrice;
+            const weekAgoPrice = list[5]
+              ? parseFloat(String(list[5].FIYAT).replace(',', '.'))
+              : list[list.length - 1]
+              ? parseFloat(String(list[list.length - 1].FIYAT).replace(',', '.'))
+              : latestPrice;
+            const monthAgoPrice = list[list.length - 1]
+              ? parseFloat(String(list[list.length - 1].FIYAT).replace(',', '.'))
+              : latestPrice;
+
+            const calcPct = (now, old) => (old > 0 ? Number((((now - old) / old) * 100).toFixed(2)) : 0);
+
+            return {
+              price: Number(latestPrice.toFixed(6)),
+              dailyPct: calcPct(latestPrice, prevDayPrice),
+              weeklyPct: calcPct(latestPrice, weekAgoPrice),
+              monthlyPct: calcPct(latestPrice, monthAgoPrice),
+            };
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.log(`TEFAS BindHistoryInfo hatası (${code}):`, err.message);
+  }
+
+  // Yedek TEFAS endpoint: BindComparisonFundReturns
+  try {
+    const controller2 = new AbortController();
+    const timer2 = setTimeout(() => controller2.abort(), 9000);
+    const body2 = new URLSearchParams({
+      calismatipi: '2',
+      fontip: 'YAT',
+      sfontur: '',
+      kurucukod: '',
+      fongrup: '',
+      bastarih: 'Başlangıç',
+      bittarih: 'Bitiş',
+      fonturkod: '',
+      fonunvantip: '',
+      strperiod: '1,1,1,1,1,1,1',
+      islemdurum: '1',
     });
 
-    if (!res.ok) return null;
-    const json = await res.json();
-    const list = (json.data || []).sort((a, b) => Number(b.TARIH) - Number(a.TARIH));
-    if (list.length === 0) return null;
+    const res2 = await fetch('https://www.tefas.gov.tr/api/DB/BindComparisonFundReturns', {
+      method: 'POST',
+      headers: { ...TEFAS_HEADERS, Referer: 'https://www.tefas.gov.tr/FonKarsilastirma.aspx' },
+      body: body2.toString(),
+      signal: controller2.signal,
+    });
+    clearTimeout(timer2);
 
-    const latestPrice = parseFloat(list[0].FIYAT);
-    const prevDayPrice = list[1] ? parseFloat(list[1].FIYAT) : latestPrice;
-    const weekAgoPrice = list[5] ? parseFloat(list[5].FIYAT) : list[list.length - 1] ? parseFloat(list[list.length - 1].FIYAT) : latestPrice;
-    const monthAgoPrice = list[list.length - 1] ? parseFloat(list[list.length - 1].FIYAT) : latestPrice;
-
-    const calcPct = (now, old) => (old > 0 ? Number((((now - old) / old) * 100).toFixed(2)) : 0);
-
-    return {
-      price: latestPrice,
-      dailyPct: calcPct(latestPrice, prevDayPrice),
-      weeklyPct: calcPct(latestPrice, weekAgoPrice),
-      monthlyPct: calcPct(latestPrice, monthAgoPrice),
-    };
-  } catch (err) {
-    console.log(`TEFAS çekim hatası (${fundCode}):`, err.message);
-    return null;
+    if (res2.ok) {
+      const text2 = await res2.text();
+      if (text2 && text2.trim().startsWith('{')) {
+        const json2 = JSON.parse(text2);
+        const hit = (json2.data || []).find((item) => String(item.FONKODU || '').toUpperCase() === code);
+        if (hit && hit.SONFIYAT) {
+          const p = parseFloat(String(hit.SONFIYAT).replace(',', '.'));
+          if (p > 0) {
+            return {
+              price: Number(p.toFixed(6)),
+              dailyPct: Number(parseFloat(String(hit.GETIRI1G || 0).replace(',', '.')) || 0),
+              weeklyPct: Number(parseFloat(String(hit.GETIRI1H || 0).replace(',', '.')) || 0),
+              monthlyPct: Number(parseFloat(String(hit.GETIRI1A || 0).replace(',', '.')) || 0),
+            };
+          }
+        }
+      }
+    }
+  } catch (err2) {
+    console.log(`TEFAS yedek endpoint hatası (${code}):`, err2.message);
   }
+
+  return null;
 }
 
-// Yahoo Finance Çekici (BIST hisseleri için .IS, Döviz/Altın/Kripto için)
 async function fetchYahooMetrics(code, assetType) {
   try {
     let symbol = code.toUpperCase();
@@ -66,8 +137,12 @@ async function fetchYahooMetrics(code, assetType) {
     if (assetType === 'Altın') symbol = 'GC=F';
     if (assetType === 'Kripto' && !symbol.includes('-')) symbol = `${symbol}-USD`;
 
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?range=1mo&interval=1d`;
-    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: controller.signal });
+    clearTimeout(timer);
     if (!res.ok) return null;
 
     const data = await res.json();
@@ -94,10 +169,13 @@ async function fetchYahooMetrics(code, assetType) {
   }
 }
 
-// Portföydeki tüm aktif varlıkları tarar, fiyatları günceller ve ciddi hareketlerde haber + bildirim üretir
 async function syncPortfolioMarketData(userId = 1) {
   const assetsRes = await pool.query(`
-    SELECT DISTINCT asset_type, fund_code
+    SELECT 
+      asset_type,
+      fund_code,
+      SUM(CASE WHEN action_type = 'buy' THEN units ELSE -units END) AS net_units,
+      SUM(CASE WHEN action_type = 'buy' THEN total_amount ELSE -total_amount END) AS net_invested
     FROM fund_transactions
     WHERE user_id = $1
     GROUP BY asset_type, fund_code
@@ -109,18 +187,24 @@ async function syncPortfolioMarketData(userId = 1) {
   for (const row of assetsRes.rows) {
     const code = row.fund_code.toUpperCase();
     const type = row.asset_type || 'Fon';
+    const netUnits = parseFloat(row.net_units);
+    const netInvested = parseFloat(row.net_invested);
+    const avgCost = netUnits > 0 ? netInvested / netUnits : 0;
 
     let metrics = null;
     if (type === 'Fon') {
       metrics = await fetchTefasFundMetrics(code);
-    }
-    if (!metrics) {
+    } else {
       metrics = await fetchYahooMetrics(code, type);
     }
 
     if (!metrics) continue;
 
-    // Mevcut uyarı tarihini kontrol et
+    if (avgCost > 0 && (metrics.price > avgCost * 2.5 || metrics.price < avgCost * 0.2)) {
+      console.log(`Anormal fiyat filtrelendi (${code}): çekilen=${metrics.price}, alış=${avgCost}`);
+      continue;
+    }
+
     const existingRes = await pool.query('SELECT last_alert_date FROM asset_prices WHERE fund_code = $1', [code]);
     const todayStr = new Date().toISOString().split('T')[0];
     const alreadyAlertedToday =
@@ -141,23 +225,16 @@ async function syncPortfolioMarketData(userId = 1) {
 
     updatedList.push({ code, type, ...metrics });
 
-    // Ciddi hareket eşikleri: Günlük >= %1.5 veya Haftalık >= %4.0 veya Aylık >= %8.0
     const triggers = [];
-    if (Math.abs(metrics.dailyPct) >= 1.5) {
-      triggers.push({ period: 'Günlük', pct: metrics.dailyPct });
-    }
-    if (Math.abs(metrics.weeklyPct) >= 4.0) {
-      triggers.push({ period: 'Haftalık', pct: metrics.weeklyPct });
-    }
-    if (Math.abs(metrics.monthlyPct) >= 8.0) {
-      triggers.push({ period: 'Aylık', pct: metrics.monthlyPct });
-    }
+    if (Math.abs(metrics.dailyPct) >= 1.5) triggers.push({ period: 'Günlük', pct: metrics.dailyPct });
+    else if (Math.abs(metrics.weeklyPct) >= 4.0) triggers.push({ period: 'Haftalık', pct: metrics.weeklyPct });
+    else if (Math.abs(metrics.monthlyPct) >= 8.0) triggers.push({ period: 'Aylık', pct: metrics.monthlyPct });
 
     if (triggers.length > 0 && !alreadyAlertedToday) {
       const primary = triggers[0];
       const direction = primary.pct >= 0 ? 'değer kazandı' : 'değer kaybetti';
       const title = `${code} (${type}) ${primary.period} %${Math.abs(primary.pct)} ${direction}`;
-      const summary = `${code} varlığının güncel birim fiyatı ${metrics.price.toLocaleString('tr-TR')} TL oldu. Günlük: %${metrics.dailyPct}, Haftalık: %${metrics.weeklyPct}, Aylık: %${metrics.monthlyPct}.`;
+      const summary = `${code} varlığının güncel birim fiyatı ${metrics.price.toLocaleString('tr-TR', { maximumFractionDigits: 6 })} TL oldu. Günlük: %${metrics.dailyPct}, Haftalık: %${metrics.weeklyPct}, Aylık: %${metrics.monthlyPct}.`;
 
       await pool.query(
         `INSERT INTO portfolio_alerts (user_id, fund_code, asset_type, period_label, change_pct, title, summary)
@@ -176,7 +253,6 @@ async function syncPortfolioMarketData(userId = 1) {
   return updatedList;
 }
 
-// Kullanıcının portföyündeki varlıklarla ilgili Google News RSS finans haberlerini çeker
 async function fetchPortfolioNews(userId = 1) {
   try {
     const assetsRes = await pool.query(`
@@ -190,37 +266,49 @@ async function fetchPortfolioNews(userId = 1) {
 
     if (assetsRes.rows.length === 0) return [];
 
-    const newsItems = [];
-    for (const row of assetsRes.rows) {
-      const queryText =
-        row.asset_type === 'Fon'
-          ? `${row.fund_code} yatırım fonu tefas`
-          : `${row.fund_code} hisse borsa finans`;
-      const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(queryText)}&hl=tr&gl=TR&ceid=TR:tr`;
+    const newsPromises = assetsRes.rows.map(async (row) => {
+      try {
+        const queryText =
+          row.asset_type === 'Fon'
+            ? `${row.fund_code} yatırım fonu tefas`
+            : `${row.fund_code} hisse borsa finans`;
+        const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(queryText)}&hl=tr&gl=TR&ceid=TR:tr`;
 
-      const res = await fetch(rssUrl);
-      if (!res.ok) continue;
-      const xml = await res.text();
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch(rssUrl, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!res.ok) return [];
+        const xml = await res.text();
 
-      const itemMatches = xml.match(/<item>([\s\S]*?)<\/item>/g) || [];
-      for (const rawItem of itemMatches.slice(0, 2)) {
-        const titleMatch = rawItem.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>|<title>(.*?)<\/title>/);
-        const pubDateMatch = rawItem.match(/<pubDate>(.*?)<\/pubDate>/);
-        const sourceMatch = rawItem.match(/<source[^>]*>(.*?)<\/source>/);
+        const itemMatches = xml.match(/<item>([\s\S]*?)<\/item>/g) || [];
+        const items = [];
+        for (const rawItem of itemMatches.slice(0, 2)) {
+          const titleMatch = rawItem.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>|<title>(.*?)<\/title>/);
+          const pubDateMatch = rawItem.match(/<pubDate>(.*?)<\/pubDate>/);
+          const sourceMatch = rawItem.match(/<source[^>]*>(.*?)<\/source>/);
 
-        const cleanTitle = (titleMatch?.[1] || titleMatch?.[2] || '').replace(/ - [^-]+$/, '').trim();
-        if (cleanTitle) {
-          newsItems.push({
-            fund_code: row.fund_code,
-            asset_type: row.asset_type,
-            title: cleanTitle,
-            source: sourceMatch?.[1] || 'Finans Basını',
-            pubDate: pubDateMatch?.[1] ? new Date(pubDateMatch[1]).toLocaleDateString('tr-TR') : 'Güncel',
-          });
+          const cleanTitle = (titleMatch?.[1] || titleMatch?.[2] || '').replace(/ - [^-]+$/, '').trim();
+          if (cleanTitle) {
+            items.push({
+              code: row.fund_code,
+              fund_code: row.fund_code,
+              asset_type: row.asset_type,
+              title: cleanTitle,
+              summary: `${row.fund_code} (${row.asset_type}) ile ilgili güncel piyasa gelişmesi.`,
+              source: sourceMatch?.[1] || 'Finans Basını',
+              pubDate: pubDateMatch?.[1] ? new Date(pubDateMatch[1]).toLocaleDateString('tr-TR') : 'Güncel',
+            });
+          }
         }
+        return items;
+      } catch (e) {
+        return [];
       }
-    }
-    return newsItems;
+    });
+
+    const nested = await Promise.all(newsPromises);
+    return nested.flat();
   } catch (err) {
     console.log('Haber çekim hatası:', err.message);
     return [];
