@@ -14,59 +14,87 @@ const TEFAS_HEADERS = {
 
 async function fetchTefasFundMetrics(fundCode) {
   const code = String(fundCode || '').trim().toUpperCase();
+  const browserHeaders = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'tr-TR,tr;q=0.9,en-US;q=0.8',
+  };
 
-  // Kaynak 1: İş Yatırım Yatırım Fonları Açık API
+  // Kaynak 1: Midas Fon Detay Sayfası (getmidas.com/fon/hvt/)
+  try {
+    const midasRes = await fetch(`https://www.getmidas.com/fon/${encodeURIComponent(code.toLowerCase())}/`, {
+      headers: browserHeaders,
+    });
+    if (midasRes.ok) {
+      const html = await midasRes.text();
+      // Midas sayfasındaki Pay Fiyatı / Son Fiyat (₺5,284120 veya 5,28) değerini yakala
+      const midasMatch =
+        html.match(/Pay Fiyatı[sS]{0,300}?₺?s*([0-9]+,[0-9]{2,6})/i) ||
+        html.match(/Son Fiyat[sS]{0,300}?₺?s*([0-9]+,[0-9]{2,6})/i) ||
+        html.match(/₺s*([0-9]+,[0-9]{2,6})/);
+      if (midasMatch && midasMatch[1]) {
+        const p = parseFloat(midasMatch[1].replace(/./g, '').replace(',', '.'));
+        if (p && !isNaN(p) && p > 0) {
+          return { price: Number(p.toFixed(6)), dailyPct: 0, weeklyPct: 0, monthlyPct: 0 };
+        }
+      }
+    }
+  } catch (e) {}
+
+  // Kaynak 2: FVT Fon Analiz Sayfası (fvt.com.tr/fonlar/yatirim-fonlari/HVT/pozisyon)
+  try {
+    const fvtRes = await fetch(`https://fvt.com.tr/fonlar/yatirim-fonlari/${encodeURIComponent(code)}/pozisyon`, {
+      headers: browserHeaders,
+    });
+    if (fvtRes.ok) {
+      const html = await fvtRes.text();
+      const fvtMatch =
+        html.match(/son pay fiyatıs*([0-9]+,[0-9]{2,6})s*₺/i) ||
+        html.match(/₺([0-9]+,[0-9]{2,6})/);
+      if (fvtMatch && fvtMatch[1]) {
+        const p = parseFloat(fvtMatch[1].replace(/./g, '').replace(',', '.'));
+        if (p && !isNaN(p) && p > 0) {
+          return { price: Number(p.toFixed(6)), dailyPct: 0, weeklyPct: 0, monthlyPct: 0 };
+        }
+      }
+    }
+  } catch (e) {}
+
+  // Kaynak 3: Bigpara Yatırım Fonu Sayfası
+  try {
+    const bpRes = await fetch(`https://bigpara.hurriyet.com.tr/fon/${encodeURIComponent(code.toLowerCase())}/`, {
+      headers: browserHeaders,
+    });
+    if (bpRes.ok) {
+      const html = await bpRes.text();
+      const valMatch =
+        html.match(/Son Fiyat[sS]{0,200}?>s*([0-9]+,[0-9]{2,6})s*</i) ||
+        html.match(/class="value"[^>]*>s*([0-9]+,[0-9]{2,6})s*</i);
+      if (valMatch && valMatch[1]) {
+        const p = parseFloat(valMatch[1].replace(/./g, '').replace(',', '.'));
+        if (p && !isNaN(p) && p > 0) {
+          return { price: Number(p.toFixed(6)), dailyPct: 0, weeklyPct: 0, monthlyPct: 0 };
+        }
+      }
+    }
+  } catch (e) {}
+
+  // Kaynak 4: İş Yatırım Fon Endeks Servisi
   try {
     const today = new Date();
-    const dStr = `${String(today.getDate()).padStart(2, '0')}-${String(today.getMonth() + 1).padStart(2, '0')}-${today.getFullYear()}`;
-    const isUrl = `https://www.isyatirim.com.tr/_Layouts/15/IsYatirim.Website/Common/Data.aspx/OneEndeks?endeks=${encodeURIComponent(code)}.YF&baslangic=${dStr}&bitis=${dStr}`;
-    const res1 = await fetch(isUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    const past = new Date();
+    past.setDate(today.getDate() - 7);
+    const fmt = (d) =>
+      `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+    const isUrl = `https://www.isyatirim.com.tr/_Layouts/15/IsYatirim.Website/Common/Data.aspx/OneEndeks?endeks=${encodeURIComponent(code)}.YF&baslangic=${fmt(past)}&bitis=${fmt(today)}`;
+    const res1 = await fetch(isUrl, { headers: browserHeaders });
     if (res1.ok) {
       const json1 = await res1.json();
-      const val = json1?.value?.[0]?.CLOSING_VALUE || json1?.d?.[0]?.CLOSING_VALUE;
+      const rows = json1?.value || json1?.d || [];
+      const lastRow = rows[rows.length - 1];
+      const val = lastRow?.CLOSING_VALUE;
       if (val && Number(val) > 0) {
         return { price: Number(Number(val).toFixed(6)), dailyPct: 0, weeklyPct: 0, monthlyPct: 0 };
-      }
-    }
-  } catch (e) {}
-
-  // Kaynak 2: Fintables Fon Detay Açık Veri Ucu
-  try {
-    const ftRes = await fetch(`https://fintables.com/fonlar/${encodeURIComponent(code)}`, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-        Accept: 'text/html',
-      },
-    });
-    if (ftRes.ok) {
-      const html = await ftRes.text();
-      // Next.js __NEXT_DATA__ veya JSON gömülü son fiyat verisini yakala
-      const priceMatch = html.match(/"last_price"s*:s*([0-9.]+)/) || html.match(/"price"s*:s*([0-9.]+)/);
-      if (priceMatch && priceMatch[1]) {
-        const p = parseFloat(priceMatch[1]);
-        if (p && !isNaN(p) && p > 0) {
-          return { price: Number(p.toFixed(6)), dailyPct: 0, weeklyPct: 0, monthlyPct: 0 };
-        }
-      }
-    }
-  } catch (e) {}
-
-  // Kaynak 3: Doğrudan TEFAS FonAnaliz.aspx
-  try {
-    const htmlRes = await fetch(`https://www.tefas.gov.tr/FonAnaliz.aspx?FonKod=${encodeURIComponent(code)}`, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        Accept: 'text/html',
-      },
-    });
-    if (htmlRes.ok) {
-      const html = await htmlRes.text();
-      const match = html.match(/Son Fiyat\s*\(TL\)[\s\S]{0,250}?<span[^>]*>\s*([0-9.,]+)\s*<\/span>/i);
-      if (match && match[1]) {
-        const p = parseFloat(match[1].replace(/\./g, '').replace(',', '.'));
-        if (p && !isNaN(p) && p > 0) {
-          return { price: Number(p.toFixed(6)), dailyPct: 0, weeklyPct: 0, monthlyPct: 0 };
-        }
       }
     }
   } catch (e) {}
