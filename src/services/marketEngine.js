@@ -14,115 +14,62 @@ const TEFAS_HEADERS = {
 
 async function fetchTefasFundMetrics(fundCode) {
   const code = String(fundCode || '').trim().toUpperCase();
-  // Yöntem 0: TEFAS FonAnaliz.aspx HTML sayfasından doğrudan Son Fiyat (TL) çek
+
+  // Kaynak 1: İş Yatırım Yatırım Fonları Açık API
   try {
-    const htmlRes = await fetch(`https://www.tefas.gov.tr/FonAnaliz.aspx?FonKod=${encodeURIComponent(code)}`, {
+    const today = new Date();
+    const dStr = `${String(today.getDate()).padStart(2, '0')}-${String(today.getMonth() + 1).padStart(2, '0')}-${today.getFullYear()}`;
+    const isUrl = `https://www.isyatirim.com.tr/_Layouts/15/IsYatirim.Website/Common/Data.aspx/OneEndeks?endeks=${encodeURIComponent(code)}.YF&baslangic=${dStr}&bitis=${dStr}`;
+    const res1 = await fetch(isUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (res1.ok) {
+      const json1 = await res1.json();
+      const val = json1?.value?.[0]?.CLOSING_VALUE || json1?.d?.[0]?.CLOSING_VALUE;
+      if (val && Number(val) > 0) {
+        return { price: Number(Number(val).toFixed(6)), dailyPct: 0, weeklyPct: 0, monthlyPct: 0 };
+      }
+    }
+  } catch (e) {}
+
+  // Kaynak 2: Fintables Fon Detay Açık Veri Ucu
+  try {
+    const ftRes = await fetch(`https://fintables.com/fonlar/${encodeURIComponent(code)}`, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'tr-TR,tr;q=0.9',
+        Accept: 'text/html',
       },
     });
-    if (htmlRes.ok) {
-      const html = await htmlRes.text();
-      const priceMatch = html.match(/Son Fiyat\s*\(TL\)[\s\S]{0,250}?<span[^>]*>\s*([0-9.,]+)\s*<\/span>/i);
-      const dailyMatch = html.match(/Günlük Getiri\s*\(%\)[\s\S]{0,250}?<span[^>]*>\s*%?\s*([-0-9.,]+)\s*<\/span>/i);
+    if (ftRes.ok) {
+      const html = await ftRes.text();
+      // Next.js __NEXT_DATA__ veya JSON gömülü son fiyat verisini yakala
+      const priceMatch = html.match(/"last_price"s*:s*([0-9.]+)/) || html.match(/"price"s*:s*([0-9.]+)/);
       if (priceMatch && priceMatch[1]) {
-        const latestPrice = parseFloat(priceMatch[1].replace(/\./g, '').replace(',', '.'));
-        const dailyPct = dailyMatch && dailyMatch[1] ? parseFloat(dailyMatch[1].replace(',', '.')) : 0;
-        if (latestPrice && !isNaN(latestPrice) && latestPrice > 0) {
-          return {
-            price: Number(latestPrice.toFixed(6)),
-            dailyPct: isNaN(dailyPct) ? 0 : dailyPct,
-            weeklyPct: 0,
-            monthlyPct: 0,
-          };
+        const p = parseFloat(priceMatch[1]);
+        if (p && !isNaN(p) && p > 0) {
+          return { price: Number(p.toFixed(6)), dailyPct: 0, weeklyPct: 0, monthlyPct: 0 };
         }
       }
     }
   } catch (e) {}
 
+  // Kaynak 3: Doğrudan TEFAS FonAnaliz.aspx
   try {
-    // 1. Önce TEFAS ana sayfasından oturum çerezi (cookie) al
-    const initRes = await fetch('https://www.tefas.gov.tr/TarihselVeriler.aspx', {
+    const htmlRes = await fetch(`https://www.tefas.gov.tr/FonAnaliz.aspx?FonKod=${encodeURIComponent(code)}`, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'tr-TR,tr;q=0.9',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        Accept: 'text/html',
       },
     });
-    const rawCookie = initRes.headers.get('set-cookie') || '';
-    const cookieHeader = rawCookie
-      .split(',')
-      .map((c) => c.split(';')[0].trim())
-      .filter(Boolean)
-      .join('; ');
-
-    const end = new Date();
-    const start = new Date();
-    start.setDate(end.getDate() - 35);
-
-    const fmt = (d) =>
-      `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
-
-    const body = new URLSearchParams({
-      fontip: 'YAT',
-      sfontur: '',
-      fonkod: code,
-      fongrup: '',
-      bastarih: fmt(start),
-      bittarih: fmt(end),
-      fonturkod: '',
-      fonunvantip: '',
-    });
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 9000);
-
-    const res = await fetch('https://www.tefas.gov.tr/api/DB/BindHistoryInfo', {
-      method: 'POST',
-      headers: {
-        ...TEFAS_HEADERS,
-        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-      },
-      body: body.toString(),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (res.ok) {
-      const text = await res.text();
-      if (text && text.trim().startsWith('{')) {
-        const json = JSON.parse(text);
-        const list = (json.data || []).sort((a, b) => Number(b.TARIH) - Number(a.TARIH));
-        if (list.length > 0) {
-          const latestPrice = parseFloat(String(list[0].FIYAT).replace(',', '.'));
-          if (latestPrice && !isNaN(latestPrice) && latestPrice > 0) {
-            const prevDayPrice = list[1] ? parseFloat(String(list[1].FIYAT).replace(',', '.')) : latestPrice;
-            const weekAgoPrice = list[5]
-              ? parseFloat(String(list[5].FIYAT).replace(',', '.'))
-              : list[list.length - 1]
-              ? parseFloat(String(list[list.length - 1].FIYAT).replace(',', '.'))
-              : latestPrice;
-            const monthAgoPrice = list[list.length - 1]
-              ? parseFloat(String(list[list.length - 1].FIYAT).replace(',', '.'))
-              : latestPrice;
-
-            const calcPct = (now, old) => (old > 0 ? Number((((now - old) / old) * 100).toFixed(2)) : 0);
-
-            return {
-              price: Number(latestPrice.toFixed(6)),
-              dailyPct: calcPct(latestPrice, prevDayPrice),
-              weeklyPct: calcPct(latestPrice, weekAgoPrice),
-              monthlyPct: calcPct(latestPrice, monthAgoPrice),
-            };
-          }
+    if (htmlRes.ok) {
+      const html = await htmlRes.text();
+      const match = html.match(/Son Fiyat\s*\(TL\)[\s\S]{0,250}?<span[^>]*>\s*([0-9.,]+)\s*<\/span>/i);
+      if (match && match[1]) {
+        const p = parseFloat(match[1].replace(/\./g, '').replace(',', '.'));
+        if (p && !isNaN(p) && p > 0) {
+          return { price: Number(p.toFixed(6)), dailyPct: 0, weeklyPct: 0, monthlyPct: 0 };
         }
       }
     }
-  } catch (err) {
-    console.log(`TEFAS cookie+history hatası (${code}):`, err.message);
-  }
+  } catch (e) {}
 
   return null;
 }
